@@ -306,3 +306,35 @@ def learning_curve(kinds, df, fractions=(0.1, 0.2, 0.4, 0.7, 1.0), settings=None
     out = pd.DataFrame(rows)
     return out.groupby(["model", "fraction"]).agg(players=("players", "mean"), rows=("rows", "mean"),
                                                   MAE=("MAE", "mean"), spread=("MAE", "std")).reset_index()
+
+
+# ---- leakage checks --------------------------------------------------------------
+def others_mean(df, cols):
+    """For each row, the mean of each column over the other players of the same match."""
+    g, out = df.groupby("match_id"), {}
+    for c in cols:
+        total, count = g[c].transform("sum"), g[c].transform("count")
+        out[c] = (total - df[c].fillna(0)) / (count - df[c].notna().astype(int))
+    return pd.DataFrame(out, index=df.index)
+
+
+def split_ablation(df, kind="boosting", seed=SEED):
+    """The same model scored under three ways to split the rows."""
+    schemes = {"random rows": [te for _, te in KFold(5, shuffle=True, random_state=seed).split(df)],
+               "grouped by match": [te for _, te in GroupKFold(5).split(df, groups=df["match_id"])]}
+    rows = []
+    for label, tests in schemes.items():
+        tmp = df.assign(_fold=0)
+        for k, te in enumerate(tests):
+            tmp.iloc[te, tmp.columns.get_loc("_fold")] = k
+        _, table = run_model(kind, tmp, fold_col="_fold")
+        rows.append({"split": label, "R2": table["R2"].mean(), "MAE": table["MAE"].mean()})
+    _, table = run_model(kind, df)
+    rows.append({"split": "grouped by sampled player", "R2": table["R2"].mean(), "MAE": table["MAE"].mean()})
+    return pd.DataFrame(rows).set_index("split")
+
+
+def seen_elsewhere(df):
+    """True when the row's account also appears in another fold, the known gap in rule L3."""
+    folds_per_player = df.groupby("player")["fold"].nunique()
+    return df["player"].map(folds_per_player).to_numpy() > 1
