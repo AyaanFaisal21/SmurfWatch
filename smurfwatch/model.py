@@ -100,3 +100,62 @@ def make_folds(df, n_splits=5, seed=SEED):
             fold_of[a] = dealt % n_splits
             dealt += 1
     return df["anchor"].map(fold_of).to_numpy()
+
+
+# ---- preprocessing and models -------------------------------------------------
+class RoleDesign(BaseEstimator, TransformerMixin):
+    """Turn the feature columns and the role into a model matrix. Fitted on training rows only (rule L4).
+
+    Gaps are filled with the median of the role. Then, by mode:
+      "per_role"  role indicator, and each statistic standardized inside its role, in one
+                  column per role, so a linear model learns one slope per role
+      "shared"    role indicator and the standardized statistics, one column each
+      "raw"       role code and the filled raw values, for trees
+    """
+
+    def __init__(self, features, mode="per_role", clip=None):
+        self.features = features
+        self.mode = mode
+        self.clip = clip
+
+    def _values(self, X):
+        return X[list(self.features)].to_numpy(dtype=float), pd.Categorical(X["role"], ROLES).codes
+
+    def fit(self, X, y=None):
+        V, r = self._values(X)
+        shape = (len(ROLES), V.shape[1])
+        self.median_, self.mean_, self.std_ = np.zeros(shape), np.zeros(shape), np.ones(shape)
+        overall = np.nan_to_num(np.nanmedian(V, axis=0))
+        for k in range(len(ROLES)):
+            rows = V[r == k]
+            if not len(rows):
+                self.median_[k] = overall
+                continue
+            with np.errstate(all="ignore"):
+                med = np.nanmedian(rows, axis=0)
+            med = np.where(np.isnan(med), overall, med)
+            filled = np.where(np.isnan(rows), med, rows)
+            sd = filled.std(axis=0)
+            self.median_[k], self.mean_[k], self.std_[k] = med, filled.mean(axis=0), np.where(sd > 0, sd, 1.0)
+        return self
+
+    def transform(self, X):
+        V, r = self._values(X)
+        V = np.where(np.isnan(V), self.median_[r], V)
+        if self.mode == "raw":
+            return np.column_stack([r, V])
+        Z = (V - self.mean_[r]) / self.std_[r]
+        if self.clip:
+            Z = np.clip(Z, -self.clip, self.clip)
+        onehot = np.eye(len(ROLES))[r]
+        if self.mode == "shared":
+            return np.hstack([onehot, Z])
+        return np.hstack([onehot] + [Z * onehot[:, [k]] for k in range(len(ROLES))])
+
+    def names(self):
+        feats = list(self.features)
+        if self.mode == "raw":
+            return ["role"] + feats
+        if self.mode == "shared":
+            return list(ROLES) + feats
+        return list(ROLES) + [f"{role}|{f}" for role in ROLES for f in feats]
