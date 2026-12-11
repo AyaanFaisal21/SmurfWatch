@@ -382,3 +382,48 @@ def heatmap(ax, corr, labels):
     cb.outline.set_visible(False)
     cb.ax.tick_params(labelsize=8, length=0)
     return im
+
+
+# ---- finding the data ----------------------------------------------------------
+DATA_ZIP = "smurfwatch_data.zip"
+TABLE_NAMES = ("players", "games", "matches", "participants", "snapshots", "ranks")
+
+
+def find_data(places=("data/processed", "../data/processed", "data", "../data", ".")):
+    """The first folder in `places` that holds all the CSV tables, or None."""
+    for place in places:
+        if all((Path(place) / f"{name}.csv").exists() for name in TABLE_NAMES):
+            return Path(place)
+    return None
+
+
+def fetch_data(url="", zip_name=DATA_ZIP):
+    """Return the folder that holds the CSV tables.
+
+    1. If the tables are already unpacked, use them.
+    2. Else unpack `zip_name` from `data/`, `../data/`, this folder or the folder above.
+    3. Else download the zip from `url` (a direct download link) into `data/` and unpack it.
+    """
+    import zipfile
+    found = find_data()
+    if found is not None:
+        return found
+    archive = next((Path(place) / zip_name for place in ("data", "../data", ".", "..") if (Path(place) / zip_name).exists()), None)
+    if archive is None and url:
+        import urllib.request
+        Path("data").mkdir(exist_ok=True)
+        archive = Path("data") / zip_name
+        print(f"Downloading {zip_name} ...")
+        urllib.request.urlretrieve(url, archive)
+    if archive is None:
+        raise FileNotFoundError(f"The data tables were not found. Put {zip_name} in the data folder, or set DATA_URL "
+                                "to a direct download link. README.md has the steps.")
+    if not zipfile.is_zipfile(archive):
+        raise ValueError(f"{archive} is not a zip file. If it came from a link, the link is not a direct download link. "
+                         "README.md has the steps.")
+    with zipfile.ZipFile(archive) as z:
+        z.extractall(archive.parent)
+    found = find_data((archive.parent / "processed", archive.parent))
+    if found is None:
+        raise FileNotFoundError(f"{archive} was unpacked, but the CSV tables are not in it.")
+    return found
