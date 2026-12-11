@@ -433,3 +433,83 @@ def variance_parts(scores, min_games=5):
 def predicted_auc(gap, n, slope, sd_game, sd_persistent):
     """AUC from the two-number model: signal = slope x gap, noise = spread of a window mean."""
     return stats.norm.cdf(slope * np.asarray(gap, dtype=float) / np.sqrt(2 * (sd_persistent ** 2 + sd_game ** 2 / n)))
+
+
+def scored_windows(native, planted, n, fprs=(0.01, 0.05), reps=20, seed=SEED):
+    """Window means for the native accounts and for each gap of planted accounts, with one
+    flag column per false positive rate.
+
+    The threshold for a fold is the 1 - rate quantile of the native windows of the other
+    folds, so no account takes part in setting its own threshold (rule L9).
+    Returns ({"native": table, gap: table, ...}, {rate: {fold: threshold}}).
+    """
+    out = {"native": window_means(native, n, reps, seed)}
+    nat = out["native"]
+    thr = {f: {k: float(np.quantile(nat.loc[nat["fold"] != k, "score"], 1 - f)) for k in sorted(nat["fold"].unique())}
+           for f in fprs}
+    for gap, table in planted.items():
+        out[gap] = window_means(table, n, reps, seed + gap)
+    for w in out.values():
+        for f in fprs:
+            w[f"flag {f:.0%}"] = w["score"].to_numpy() > w["fold"].map(thr[f]).to_numpy()
+    return out, thr
+
+
+def _per_account(windows, col):
+    """Accounts in a fixed order and a matrix with one row of window values per account."""
+    g = windows.groupby("player", sort=True)[col]
+    return np.array(list(g.groups)), np.vstack([v.to_numpy() for _, v in g])
+
+
+def detection_grid(native, planted, n_values=(1, 3, 5, 10), fprs=(0.01, 0.05), reps=20, n_boot=200, seed=SEED):
+    """AUC, recall and realized false positive rate for each gap and window length.
+
+    `native` holds the own-game scores of the sampled players. `planted` maps a gap to the
+    planted scores of the same players. AUC compares every planted account with every
+    native account. Intervals come from a bootstrap over accounts, so the games of one
+    account stay together.
+    """
+    rng, rows = np.random.default_rng(seed), []
+    for n in n_values:
+        windows, _ = scored_windows(native, planted, n, fprs, reps, seed)
+        nat_players, N = _per_account(windows["native"], "score")
+        false_rate = {f: _per_account(windows["native"], f"flag {f:.0%}")[1].mean(axis=1) for f in fprs}
+        boots = [rng.integers(0, len(nat_players), len(nat_players)) for _ in range(n_boot)]
+        for gap in planted:
+            if windows[gap].empty:
+                continue
+            pl_players, P = _per_account(windows[gap], "score")
+            pair = (P[:, None, :, None] > N[None, :, None, :]).mean(axis=(2, 3))      # account against account
+            where = pd.Series(np.arange(len(pl_players)), index=pl_players).reindex(nat_players).to_numpy()
+            picks = [(b, where[b][~np.isnan(where[b])].astype(int)) for b in boots]
+            aucs = [pair[np.ix_(pos, b)].mean() for b, pos in picks if len(pos)]
+            row = {"gap": gap, "games": n, "accounts": len(pl_players), "AUC": pair.mean(),
+                   "AUC lo": np.quantile(aucs, 0.025), "AUC hi": np.quantile(aucs, 0.975)}
+            for f in fprs:
+                tag = f"{f:.0%}"
+                hit = _per_account(windows[gap], f"flag {tag}")[1].mean(axis=1)
+                hits = [hit[pos].mean() for _, pos in picks if len(pos)]
+                falses = [false_rate[f][b].mean() for b in boots]
+                row.update({f"recall at {tag}": hit.mean(), f"recall at {tag} lo": np.quantile(hits, 0.025),
+                            f"recall at {tag} hi": np.quantile(hits, 0.975), f"realized FPR at {tag}": false_rate[f].mean(),
+                            f"realized FPR at {tag} lo": np.quantile(falses, 0.025),
+                            f"realized FPR at {tag} hi": np.quantile(falses, 0.975)})
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def detector(df, pred, gaps=range(1, 6), seed=SEED):
+    """Run one set of out-of-fold skill predictions through the whole chain.
+
+    Returns a dict: the score and lobby reference of every row, the own-game scores of the
+    sampled players, the planted scores per gap, the two parts of the native spread, and
+    the signal per level (mean planted score per level of gap, a line through zero).
+    """
+    score, ref, fitted = native_scores(df, pred)
+    own = df.loc[df["own_game"], ["player", "fold", "role", "level", "match_id"]].assign(score=score[df["own_game"].to_numpy()])
+    planted = {g: planted_scores(df, pred, ref, fitted, g, seed) for g in gaps}
+    sd_game, sd_persistent = variance_parts(own)
+    g = np.array(list(planted), dtype=float)
+    mean = np.array([planted[k]["score"].mean() for k in planted])
+    return {"score": score, "ref": ref, "fitted": fitted, "own": own, "planted": planted, "sd_game": sd_game,
+            "sd_persistent": sd_persistent, "signal_per_level": float((g * mean).sum() / (g ** 2).sum())}
