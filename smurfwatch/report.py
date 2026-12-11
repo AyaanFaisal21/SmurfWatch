@@ -263,3 +263,19 @@ def fig_precision(grid, games=10, gaps=(2, 3, 4)):
     axes[0].set_ylabel("Precision: share of flags that are right")
     fig.tight_layout()
     return fig
+
+
+def noise_summary(det, n_values=(1, 3, 5, 10)):
+    """The two parts of the honest spread, and the spread of a window mean: measured and from the two-number model."""
+    rows = [{"games": n, "measured spread": M.window_means(det["own"], n)["score"].std(),
+             "two-number model": float(np.sqrt(det["sd_persistent"] ** 2 + det["sd_game"] ** 2 / n))} for n in n_values]
+    return pd.DataFrame(rows).set_index("games")
+
+
+def calibration_check(df, pred):
+    """Mean honest score by lobby level for the naive and the final fit of the native expectation."""
+    y, rows = df["level"].to_numpy(), {}
+    for label, per_game in (("line fitted on single games", True), ("line fitted on level averages", False)):
+        score, _, _ = M.native_scores(df, pred, per_game=per_game)
+        rows[label] = pd.Series(score).groupby(y).mean().to_numpy()
+    return pd.DataFrame(rows, index=M.LEVELS).T
