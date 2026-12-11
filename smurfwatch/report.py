@@ -309,3 +309,68 @@ def dominance_analysis(df, det):
              "mean score of dominant games": float(d.loc[d["dominant"], "score"].mean()),
              "mean score of other games": float(d.loc[~d["dominant"], "score"].mean())}
     return facts, counts, pd.DataFrame(rows).set_index("gap"), d
+
+
+def account_tables(d, det, games=10):
+    """Per-account view for the fairness and error tables. `d` is the frame with score and dominant columns."""
+    own = d[d["own_game"]]
+    windows, thr = M.scored_windows(det["own"], det["planted"], games)
+    info = own.groupby("player").agg(level=("level", "first"), role=("role", lambda s: s.mode().iloc[0]), games=("score", "size"),
+                                     score=("score", "mean"), champions=("champion", "nunique"), summoner_level=("summoner_level", "max"),
+                                     win_rate=("win", "mean"), dominant_games=("dominant", "sum"))
+    nat = windows["native"].groupby("player").agg(**{"flag rate 5%": ("flag 5%", "mean"), "flag rate 1%": ("flag 1%", "mean")}).join(info)
+    by_level = nat.groupby("level").agg(accounts=("score", "size"), **{"mean flag rate at 5%": ("flag rate 5%", "mean"),
+                                                                       "accounts flagged in most windows": ("flag rate 5%", lambda s: int((s > 0.5).sum()))})
+    by_level.index = [M.LEVELS[i] for i in by_level.index]
+    by_role = nat.groupby("role", observed=True).agg(accounts=("score", "size"), **{"mean flag rate at 5%": ("flag rate 5%", "mean"),
+                                                                                     "accounts flagged in most windows": ("flag rate 5%", lambda s: int((s > 0.5).sum()))})
+    by_role.index = [eda.ROLE_SHORT[r] for r in by_role.index]
+    recall_rows = {}
+    for gap in (2, 3, 4):
+        pw = windows[gap].groupby("player").agg(hit=("flag 5%", "mean"), planted_score=("score", "mean")).join(info)
+        recall_rows[gap] = pw
+    recall_role = pd.DataFrame({f"gap {g}": pw.groupby("role", observed=True)["hit"].mean() for g, pw in recall_rows.items()})
+    recall_role.index = [eda.ROLE_SHORT[r] for r in recall_role.index]
+    recall_target = pd.DataFrame({f"gap {g}": pw.assign(target=pw["level"] - g).groupby("target")["hit"].mean() for g, pw in recall_rows.items()})
+    recall_target.index = [M.LEVELS[int(i)] for i in recall_target.index]
+    top = nat[nat["games"] >= 10].sort_values("score", ascending=False).head(8).copy()
+    top["level"] = top["level"].map(dict(enumerate(M.LEVELS))); top["role"] = top["role"].map(eda.ROLE_SHORT)
+    top.index = [f"account {i + 1}" for i in range(len(top))]
+    pw3 = recall_rows[3]
+    missed, caught = pw3[pw3["hit"] < 0.5], pw3[pw3["hit"] >= 0.5]
+    full = nat[nat["games"] >= 10]
+    facts = {"honest accounts flagged in most windows at 5%": int((nat["flag rate 5%"] > 0.5).sum()),
+             "honest accounts flagged in most windows at 1%": int((nat["flag rate 1%"] > 0.5).sum()), "honest accounts": int(len(nat)),
+             "gap 3 planted accounts": int(len(pw3)), "gap 3 missed in most windows": int(len(missed)),
+             "native score of missed accounts": float(missed["score"].mean()), "native score of caught accounts": float(caught["score"].mean()),
+             "spearman native and planted score": float(stats.spearmanr(pw3["score"], pw3["planted_score"]).statistic),
+             "spearman score and win rate": float(stats.spearmanr(full["score"], full["win_rate"]).statistic),
+             "p score and win rate": float(stats.spearmanr(full["score"], full["win_rate"]).pvalue),
+             "spearman score and summoner level": float(stats.spearmanr(full["score"], full["summoner_level"]).statistic)}
+    cols = ["level", "role", "games", "score", "champions", "summoner_level", "win_rate", "dominant_games", "flag rate 5%", "flag rate 1%"]
+    return {"false alarms by level": by_level, "false alarms by role": by_role, "recall by role": recall_role,
+            "recall by lobby level": recall_target, "top honest accounts": top[cols], "facts": facts, "thresholds": thr}
+
+
+def account_age_view(d, n_boot=500, seed=1):
+    """Do new accounts (summoner level below 50) score higher than established accounts in the same lobbies?"""
+    d = d.assign(new=d["summoner_level"] < eda.LEVEL_CUTOFF,
+                 group=pd.cut(d["level"], [-1, 2, 5, 7], labels=["Iron to Silver", "Gold to Emerald", "Diamond and Master+"]))
+    cut = {k: np.quantile(d.loc[d["fold"] != k, "score"], 0.95) for k in sorted(d["fold"].unique())}
+    d["high"] = d["score"] > d["fold"].map(cut)
+    rng, rows = np.random.default_rng(seed), []
+    for grp, sub in d.groupby("group", observed=True):
+        acc = sub.groupby("player").agg(new=("new", "first"), s=("score", "sum"), n=("score", "size"), h=("high", "sum"))
+        A, B = acc[acc["new"]], acc[~acc["new"]]
+        diffs, ratios = [], []
+        for _ in range(n_boot):
+            a, b = A.iloc[rng.integers(0, len(A), len(A))], B.iloc[rng.integers(0, len(B), len(B))]
+            diffs.append(a["s"].sum() / a["n"].sum() - b["s"].sum() / b["n"].sum())
+            ratios.append((a["h"].sum() / a["n"].sum()) / (b["h"].sum() / b["n"].sum()))
+        new, est = sub[sub["new"]], sub[~sub["new"]]
+        rows.append({"lobbies": grp, "new accounts": len(A), "rows of new accounts": len(new), "mean score, new": new["score"].mean(),
+                     "mean score, established": est["score"].mean(), "difference": new["score"].mean() - est["score"].mean(),
+                     "diff lo": np.quantile(diffs, 0.025), "diff hi": np.quantile(diffs, 0.975),
+                     "high-score rate, new": new["high"].mean(), "high-score rate, established": est["high"].mean(),
+                     "rate ratio": new["high"].mean() / est["high"].mean(), "ratio lo": np.quantile(ratios, 0.025), "ratio hi": np.quantile(ratios, 0.975)})
+    return pd.DataFrame(rows).set_index("lobbies")
