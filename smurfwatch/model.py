@@ -16,8 +16,11 @@ import pandas as pd
 from matplotlib.colors import LinearSegmentedColormap
 from scipy import stats
 from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.dummy import DummyRegressor
+from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, r2_score, roc_auc_score
 from sklearn.model_selection import GridSearchCV, GroupKFold, KFold
+from sklearn.pipeline import Pipeline
 
 from . import eda
 
@@ -43,6 +46,12 @@ COMBAT = {"kp": "Kill participation", "dmg_share": "Share of team damage", "dmg_
           "plates": "Turret plates taken"}
 FEATURES = {**FARM, **VISION, **COMBAT}
 GROUPS = {"farming and early economy": list(FARM), "vision": list(VISION), "combat and team play": list(COMBAT)}
+
+# The rungs of the model ladder: label -> (kind, settings grid, feature columns or None for all).
+LADDER = {
+    "Mean of the training data": ("mean", None, None),
+    "One statistic: CS per minute": ("one_stat", None, None),
+}
 
 
 # ---- data ---------------------------------------------------------------------
@@ -159,3 +168,20 @@ class RoleDesign(BaseEstimator, TransformerMixin):
         if self.mode == "shared":
             return list(ROLES) + feats
         return list(ROLES) + [f"{role}|{f}" for role in ROLES for f in feats]
+
+
+def make_model(kind, features=None, **settings):
+    """A pipeline for one rung of the ladder. `kind` is one of: mean, one_stat."""
+    features = list(features or FEATURES)
+    spec = {
+        "mean": ("raw", lambda: DummyRegressor(strategy="mean")),
+        "one_stat": ("per_role", lambda: LinearRegression()),
+    }[kind]
+    if kind == "one_stat":
+        features = ["cs_pm"]
+    return Pipeline([("design", RoleDesign(features, spec[0], clip=settings.get("clip"))), ("model", spec[1]())])
+
+
+def metrics(y, pred):
+    return {"MAE": mean_absolute_error(y, pred), "R2": r2_score(y, pred),
+            "Spearman": stats.spearmanr(y, pred).statistic if np.std(pred) > 0 else np.nan}
