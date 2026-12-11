@@ -129,3 +129,84 @@ def clean(t, remake_s=REMAKE_S):
            set(p.groupby("match_id").size().loc[lambda n: n == 10].index))
     out = {"players": t["players"].copy(), "games": g, "matches": m, "participants": p, "snapshots": s}
     return out, pd.DataFrame(log)
+
+
+# ---- derived features --------------------------------------------------------
+def lobby_tier(games):
+    """match_id -> tier of the sampled player who brought the match in (mode when there are two)."""
+    return games.groupby("match_id")["tier"].agg(lambda x: x.mode().iloc[0])
+
+
+def snapshot_at(s, minute, cols=("total_gold", "cs", "xp", "level", "gold_diff_lane", "xp_diff_lane",
+                                 "cs_diff_lane", "team_gold_share", "damage_to_champions")):
+    """Snapshot columns at one minute, indexed by (match_id, participant_id), suffixed with the minute."""
+    x = s[s["minute"] == minute].set_index(["match_id", "participant_id"])[list(cols)]
+    return x.add_suffix(f"_{minute}")
+
+
+def add_context(p, g, m, s, level_cutoff=LEVEL_CUTOFF):
+    """Participant rows plus lobby tier, tier index and group, anchor flag, account-age flag,
+    match patch and length, and the fixed-minute performance features."""
+    x = p.merge(m[["match_id", "patch", "duration_s", "game_creation"]], on="match_id", how="left")
+    x["lobby_tier"] = x["match_id"].map(lobby_tier(g))
+    x["tier_idx"] = x["lobby_tier"].map({t: i for i, t in enumerate(TIER_ORDER)})
+    x["tier_group"] = pd.Categorical(x["lobby_tier"].map(TIER_GROUP), GROUP_ORDER)
+    x["is_anchor"] = x["player"].isin(set(g["player"]))
+    x["new_account"] = x["summoner_level"] < level_cutoff
+    x["account"] = np.where(x["new_account"], f"new (level < {level_cutoff})", f"established (level >= {level_cutoff})")
+    x["team_position"] = pd.Categorical(x["team_position"], ROLE_ORDER)
+    x["lobby_tier"] = pd.Categorical(x["lobby_tier"], TIER_ORDER)
+    for minute in (10, 14, 15):
+        x = x.merge(snapshot_at(s, minute), left_on=["match_id", "participant_id"], right_index=True, how="left")
+    x["gold_10"], x["cs_10"] = x["total_gold_10"], x["cs_10"]
+    x["gold_diff_14"], x["xp_diff_14"] = x["gold_diff_lane_14"], x["xp_diff_lane_14"]
+    x["dmg_share"], x["kp"], x["vision_pm"] = x["ch_teamDamagePercentage"], x["ch_killParticipation"], x["ch_visionScorePerMinute"]
+    x["downtime_cs_pm"], x["obj_presence"] = x["downtime_cs_per_min"], x["objective_presence_share"]
+    x["gold_pm"], x["cs_pm"] = x["gold_per_min"], x["cs_per_min"]
+    x["days_before_latest"] = (x["game_creation"].max() - x["game_creation"]).dt.days
+    return x
+
+
+def z_within(df, cols, by=("lobby_tier", "team_position"), min_n=5):
+    """Standardize each column inside each group. Groups smaller than min_n give NaN."""
+    grp = df.groupby(list(by), observed=True)
+    out = {}
+    for c in cols:
+        mu, sd, n = grp[c].transform("mean"), grp[c].transform("std"), grp[c].transform("count")
+        z = (df[c] - mu) / sd
+        z[(n < min_n) | (sd == 0)] = np.nan
+        out[c + "_z"] = z
+    return pd.DataFrame(out, index=df.index)
+
+
+def performance_index(df, cols=INDEX_FEATURES, by=("lobby_tier", "team_position"), min_features=4):
+    """Mean of the within-lobby, within-role z-scores. Positive means above the lobby's norm for the role."""
+    z = z_within(df, cols, by)
+    idx = z.mean(axis=1)
+    idx[z.notna().sum(axis=1) < min_features] = np.nan
+    return idx
+
+
+def team_table(x):
+    """One row per team per match: win, lobby tier, whether it fields a new account."""
+    agg = x.groupby(["match_id", "team_id"], observed=True).agg(
+        win=("win", "first"), lobby_tier=("lobby_tier", "first"), tier_group=("tier_group", "first"),
+        n_new=("new_account", "sum"), n_rows=("new_account", "size")).reset_index()
+    agg["has_new"] = agg["n_new"] > 0
+    return agg
+
+
+def anchor_table(x, g):
+    """Per sampled player: rank, games, win rate, mean and spread of the performance index, champion breadth."""
+    a = x[x["is_anchor"]].copy()
+    a["index"] = performance_index(x).loc[a.index]
+    per = a.groupby("player").agg(games=("match_id", "nunique"), wins=("win", "sum"),
+                                  mean_index=("index", "mean"), sd_index=("index", "std"),
+                                  champions=("champion", "nunique"), level=("summoner_level", "max")).reset_index()
+    rank = g.groupby("player").first()[["tier", "division", "lp"]]
+    per = per.merge(rank, left_on="player", right_index=True, how="left")
+    per["rank_number"] = [rank_to_number(t, d, lp) for t, d, lp in zip(per["tier"], per["division"], per["lp"])]
+    per["win_rate"] = per["wins"] / per["games"]
+    per["champion_breadth"] = per["champions"] / per["games"]
+    per["tier"] = pd.Categorical(per["tier"], TIER_ORDER)
+    return per.sort_values("rank_number")
