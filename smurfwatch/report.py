@@ -178,3 +178,88 @@ def fig_coefficients(alone, together):
         M.titles(ax, title, sub)
     fig.tight_layout()
     return fig
+
+
+# ---- detection ----------------------------------------------------------------------
+def run_detection(df, preds, labels, n_boot=200):
+    """The whole detection chain for each set of skill predictions."""
+    dets = {label: M.detector(df, preds[label], gaps=GAPS) for label in labels}
+    grids = {label: M.detection_grid(d["own"], d["planted"], n_boot=n_boot) for label, d in dets.items()}
+    return dets, grids
+
+
+def compare_detectors(grids, games=10, gaps=(2, 3, 4)):
+    rows = []
+    for label, g in grids.items():
+        g = g[g["games"] == games].set_index("gap")
+        row = {"skill model": label}
+        for k in gaps:
+            row[f"AUC, gap {k}"] = g.loc[k, "AUC"]
+        for k in gaps:
+            row[f"recall at 5%, gap {k}"] = g.loc[k, "recall at 5%"]
+        for k in gaps:
+            row[f"recall at 1%, gap {k}"] = g.loc[k, "recall at 1%"]
+        row["realized FPR at 5%"], row["realized FPR at 1%"] = g["realized FPR at 5%"].iloc[0], g["realized FPR at 1%"].iloc[0]
+        rows.append(row)
+    return pd.DataFrame(rows).set_index("skill model")
+
+
+def paired_recall_difference(dets, a, b, games=10, gaps=(2, 3, 4), fprs=(0.05, 0.01), n_boot=400, seed=M.SEED):
+    """Recall of model a minus recall of model b at the same false positive rate, with a paired
+    bootstrap over accounts. The threshold is set again inside every bootstrap sample."""
+    rng, mats = np.random.default_rng(seed), {}
+    for label in (a, b):
+        w, _ = M.scored_windows(dets[label]["own"], dets[label]["planted"], games)
+        mats[label] = {k: M._per_account(v, "score") for k, v in w.items()}
+    nat_players = mats[a]["native"][0]
+    boots = [rng.integers(0, len(nat_players), len(nat_players)) for _ in range(n_boot)]
+    rows = []
+    for gap in gaps:
+        where = pd.Series(np.arange(len(mats[a][gap][0])), index=mats[a][gap][0]).reindex(nat_players).to_numpy()
+        for f in fprs:
+            diff, point = [], {}
+            for label in (a, b):
+                point[label] = (mats[label][gap][1] > np.quantile(mats[label]["native"][1], 1 - f)).mean()
+            for bt in boots:
+                pos = where[bt]; pos = pos[~np.isnan(pos)].astype(int)
+                r = {label: (mats[label][gap][1][pos] > np.quantile(mats[label]["native"][1][bt], 1 - f)).mean() for label in (a, b)}
+                diff.append(r[a] - r[b])
+            rows.append({"gap": gap, "false positive rate": f"{f:.0%}", a: point[a], b: point[b], "difference": point[a] - point[b],
+                         "lo": np.quantile(diff, 0.025), "hi": np.quantile(diff, 0.975)})
+    return pd.DataFrame(rows)
+
+
+def fig_detection(grid):
+    fig, axes = plt.subplots(1, 3, figsize=(13, 3.6))
+    panels = (("AUC", "AUC: planted against honest accounts", 0.5, 1.0),
+              ("recall at 5%", "Recall at a 5% false positive rate", 0.0, 1.0),
+              ("recall at 1%", "Recall at a 1% false positive rate", 0.0, 1.0))
+    for ax, (col, title, lo, hi) in zip(axes, panels):
+        table = grid.pivot(index="gap", columns="games", values=col)
+        table.index = [f"{g} level{'s' if g > 1 else ''}" for g in table.index]
+        M.grid_heatmap(ax, table, vmin=lo, vmax=hi, xlabel="Games in the window", ylabel="Gap between the account and the lobby" if ax is axes[0] else "")
+        M.titles(ax, title)
+    fig.tight_layout()
+    return fig
+
+
+def fig_precision(grid, games=10, gaps=(2, 3, 4)):
+    g = grid[grid["games"] == games].set_index("gap")
+    rates = np.geomspace(0.005, 0.20, 60)
+    fig, axes = plt.subplots(1, 2, figsize=(11, 3.8), sharey=True)
+    for ax, tag, name in ((axes[0], "5%", "Review flag (threshold at a 5% false positive rate)"),
+                          (axes[1], "1%", "Strict flag (threshold at a 1% false positive rate)")):
+        fpr = g[f"realized FPR at {tag}"].iloc[0]
+        for k in gaps:
+            prec = M.precision_at(g.loc[k, f"recall at {tag}"], fpr, rates)
+            ax.plot(rates, prec, color=M.GAP_COLORS[k])
+            ax.annotate(f"gap {k}", (rates[-1], prec[-1]), xytext=(5, {2: -2, 3: -5, 4: 5}.get(k, 0)), textcoords="offset points",
+                        va="center", fontsize=9, color=eda.INK)
+        ax.set_xscale("log")
+        ax.set_xticks([0.005, 0.01, 0.02, 0.05, 0.10, 0.20]); ax.set_xticklabels(["0.5%", "1%", "2%", "5%", "10%", "20%"])
+        ax.set_xlim(0.005, 0.27); ax.set_ylim(0, 1)
+        ax.set_xlabel("Share of all accounts that are smurfs (base rate)")
+        M.titles(ax, name, f"{games}-game windows; realized false positive rate {fpr:.1%}")
+    axes[0].set_ylabel("Precision: share of flags that are right")
+    fig.tight_layout()
+    return fig
