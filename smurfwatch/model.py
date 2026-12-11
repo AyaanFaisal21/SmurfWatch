@@ -389,3 +389,32 @@ def native_scores(df, pred, per_game=False):
         fitted[k] = NativeExpectation().fit(ref[tr], pred[tr], role[tr], level[tr], per_game=per_game)
         score[te] = fitted[k].score(ref[te], pred[te], role[te])
     return score, ref, fitted
+
+
+def planted_scores(df, pred, ref, fitted, gap, seed=SEED):
+    """Score every own game of every sampled player as if it was played `gap` levels lower.
+
+    The player takes the seat of the same-role player in a random native game of the target
+    level, from the same fold. The lobby reference is the mean prediction of the other
+    players of that host game. Nothing else about the game changes, so this is a lower
+    bound on what a real smurf shows.
+    """
+    pred, rng = np.asarray(pred, dtype=float), np.random.default_rng(seed + gap)
+    role, fold, level = df["role"].cat.codes.to_numpy(), df["fold"].to_numpy(), df["level"].to_numpy()
+    seats = pd.DataFrame({"fold": fold, "level": level, "role": role, "ref": ref}).groupby(["fold", "level", "role"])["ref"]
+    seats = {key: grp.to_numpy() for key, grp in seats}
+    rows = np.flatnonzero(df["own_game"].to_numpy() & (level >= gap))
+    host = np.array([rng.choice(seats[(fold[i], level[i] - gap, role[i])]) for i in rows])
+    score = np.array([fitted[fold[i]].score(h, pred[i], role[i]) for i, h in zip(rows, host)])
+    return pd.DataFrame({"player": df["player"].to_numpy()[rows], "fold": fold[rows], "role": df["role"].to_numpy()[rows],
+                         "level": level[rows], "target": level[rows] - gap, "gap": gap, "score": score})
+
+
+def window_means(scores, n, reps=20, seed=SEED):
+    """Mean score over `reps` random windows of n games for each account with n games or more."""
+    rng, rows = np.random.default_rng(seed + 1000 * n), []
+    for (player, fold), v in scores.groupby(["player", "fold"])["score"]:
+        v = v.dropna().to_numpy()
+        if len(v) >= n:
+            rows += [(player, fold, rng.choice(v, n, replace=False).mean()) for _ in range(reps)]
+    return pd.DataFrame(rows, columns=["player", "fold", "score"])
