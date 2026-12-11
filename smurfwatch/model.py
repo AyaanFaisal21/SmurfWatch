@@ -338,3 +338,54 @@ def seen_elsewhere(df):
     """True when the row's account also appears in another fold, the known gap in rule L3."""
     folds_per_player = df.groupby("player")["fold"].nunique()
     return df["player"].map(folds_per_player).to_numpy() > 1
+
+
+# ---- from predictions to a score ------------------------------------------------
+def lobby_reference(df, pred):
+    """Mean predicted level of the other players of the same game."""
+    p = pd.Series(np.asarray(pred, dtype=float), index=df.index)
+    g = p.groupby(df["match_id"])
+    return ((g.transform("sum") - p) / (g.transform("count") - 1)).to_numpy()
+
+
+class NativeExpectation:
+    """What a native player of each role is predicted to be in a lobby like this one.
+
+    One straight line per role: the player's predicted level against the mean predicted
+    level of the other players of the game. The line is fitted to the averages of each
+    lobby level, not to single games. The reference of a single game is noisy, and a line
+    through noisy points comes out too flat, which would push natives of low lobbies below
+    zero and natives of high lobbies above it. The score of a game is the distance above
+    the line in units of the native spread for the role, so a score of 2 means two spreads
+    above what an ordinary player of that role shows in such a lobby.
+    """
+
+    def fit(self, ref, pred, role_codes, level, per_game=False):
+        n = len(ROLES)
+        self.a_, self.b_, self.sd_ = np.zeros(n), np.zeros(n), np.ones(n)
+        for k in range(n):
+            m = role_codes == k
+            if per_game:                      # the naive fit, kept only for the calibration check
+                self.b_[k], self.a_[k] = np.polyfit(ref[m], pred[m], 1)
+            else:
+                means = pd.DataFrame({"ref": ref[m], "pred": pred[m]}).groupby(level[m]).mean()
+                self.b_[k], self.a_[k] = np.polyfit(means["ref"], means["pred"], 1)
+            self.sd_[k] = (pred[m] - (self.a_[k] + self.b_[k] * ref[m])).std()
+        return self
+
+    def score(self, ref, pred, role_codes):
+        return (pred - (self.a_[role_codes] + self.b_[role_codes] * ref)) / self.sd_[role_codes]
+
+
+def native_scores(df, pred, per_game=False):
+    """Score of every row against its own game. The expectation for a fold is fitted on the
+    other folds (rule L9). Returns (scores, lobby references, {fold: expectation})."""
+    pred = np.asarray(pred, dtype=float)
+    ref, role, fold = lobby_reference(df, pred), df["role"].cat.codes.to_numpy(), df["fold"].to_numpy()
+    level = df["level"].to_numpy()
+    score, fitted = np.full(len(df), np.nan), {}
+    for k in np.unique(fold):
+        tr, te = fold != k, fold == k
+        fitted[k] = NativeExpectation().fit(ref[tr], pred[tr], role[tr], level[tr], per_game=per_game)
+        score[te] = fitted[k].score(ref[te], pred[te], role[te])
+    return score, ref, fitted
