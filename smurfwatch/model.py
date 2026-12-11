@@ -418,3 +418,18 @@ def window_means(scores, n, reps=20, seed=SEED):
         if len(v) >= n:
             rows += [(player, fold, rng.choice(v, n, replace=False).mean()) for _ in range(reps)]
     return pd.DataFrame(rows, columns=["player", "fold", "score"])
+
+
+def variance_parts(scores, min_games=5):
+    """Split the spread of native scores into a per-game part and a part that stays with the
+    account. Returns (spread of one game around the account mean, persistent spread)."""
+    g = scores.dropna(subset=["score"]).groupby("player")["score"]
+    keep = g.size() >= min_games
+    within = g.var()[keep].mean()
+    between = g.mean()[keep].var() - within * (1 / g.size()[keep]).mean()
+    return float(np.sqrt(within)), float(np.sqrt(max(between, 0.0)))
+
+
+def predicted_auc(gap, n, slope, sd_game, sd_persistent):
+    """AUC from the two-number model: signal = slope x gap, noise = spread of a window mean."""
+    return stats.norm.cdf(slope * np.asarray(gap, dtype=float) / np.sqrt(2 * (sd_persistent ** 2 + sd_game ** 2 / n)))
