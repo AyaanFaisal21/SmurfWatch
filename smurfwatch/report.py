@@ -279,3 +279,33 @@ def calibration_check(df, pred):
         score, _, _ = M.native_scores(df, pred, per_game=per_game)
         rows[label] = pd.Series(score).groupby(y).mean().to_numpy()
     return pd.DataFrame(rows, index=M.LEVELS).T
+
+
+def dominance_analysis(df, det):
+    """Rule D on honest accounts, and protocol B: dominant planted games against dominant native games."""
+    d = df.assign(dominant=M.dominant_games(df), score=det["score"])
+    own = d[d["own_game"]]
+    acc = own.groupby("player").agg(games=("dominant", "size"), dom=("dominant", "sum"), score=("score", "mean"))
+    acc = acc[acc["games"] >= 10]
+    p0 = acc["dom"].sum() / acc["games"].sum()
+    chi2 = float((((acc["dom"] - acc["games"] * p0) ** 2) / (acc["games"] * p0 * (1 - p0))).sum())
+    counts = pd.DataFrame([{"dominant games": f"{c} or more", "accounts observed": int((acc["dom"] >= c).sum()),
+                            "expected by chance": float(sum(stats.binom.sf(c - 1, n, p0) for n in acc["games"]))} for c in (3, 4, 5, 6)])
+    y, rows = df["level"].to_numpy(), []
+    nat_all, nat_dom = own["score"].to_numpy(), own.loc[own["dominant"], "score"].to_numpy()
+    for gap in GAPS:
+        pg = det["planted"][gap]
+        src = np.flatnonzero(df["own_game"].to_numpy() & (y >= gap))
+        dom = d["dominant"].to_numpy()[src]
+        rows.append({"gap": gap,
+                     "A: all games": roc_auc_score(np.r_[np.zeros(len(nat_all)), np.ones(len(pg))], np.r_[nat_all, pg["score"]]),
+                     "B: dominant against dominant": roc_auc_score(np.r_[np.zeros(len(nat_dom)), np.ones(int(dom.sum()))],
+                                                                    np.r_[nat_dom, pg["score"].to_numpy()[dom]]),
+                     "planted dominant games": int(dom.sum()), "native dominant games": len(nat_dom)})
+    facts = {"share of games that are dominant": float(d["dominant"].mean()), "accounts": int(len(acc)),
+             "dominant rate in own games": float(p0), "dispersion chi2": chi2, "dispersion df": int(len(acc) - 1),
+             "dispersion p": float(stats.chi2.sf(chi2, len(acc) - 1)),
+             "spearman of dominant share and score": float(stats.spearmanr(acc["dom"] / acc["games"], acc["score"]).statistic),
+             "mean score of dominant games": float(d.loc[d["dominant"], "score"].mean()),
+             "mean score of other games": float(d.loc[~d["dominant"], "score"].mean())}
+    return facts, counts, pd.DataFrame(rows).set_index("gap"), d
