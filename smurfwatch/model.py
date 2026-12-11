@@ -17,7 +17,7 @@ from matplotlib.colors import LinearSegmentedColormap
 from scipy import stats
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.dummy import DummyRegressor
-from sklearn.linear_model import LinearRegression, Ridge
+from sklearn.linear_model import Lasso, LinearRegression, Ridge
 from sklearn.metrics import mean_absolute_error, r2_score, roc_auc_score
 from sklearn.model_selection import GridSearchCV, GroupKFold, KFold
 from sklearn.pipeline import Pipeline
@@ -48,7 +48,8 @@ FEATURES = {**FARM, **VISION, **COMBAT}
 GROUPS = {"farming and early economy": list(FARM), "vision": list(VISION), "combat and team play": list(COMBAT)}
 
 # Settings searched on inner folds of the training data (rule L6).
-GRIDS = {"ridge": {"alpha": [0.1, 1, 10, 100, 1000, 10000]}}
+GRIDS = {"ridge": {"alpha": [0.1, 1, 10, 100, 1000, 10000]},
+         "lasso": {"alpha": [0.0003, 0.001, 0.003, 0.01, 0.03]}}
 
 # The rungs of the model ladder: label -> (kind, settings grid, feature columns or None for all).
 LADDER = {
@@ -56,6 +57,7 @@ LADDER = {
     "One statistic: CS per minute": ("one_stat", None, None),
     "Ridge, one slope for all roles": ("ridge_shared", GRIDS["ridge"], None),
     "Ridge, one slope per role": ("ridge", GRIDS["ridge"], None),
+    "Lasso, one slope per role": ("lasso", GRIDS["lasso"], None),
 }
 
 
@@ -176,13 +178,14 @@ class RoleDesign(BaseEstimator, TransformerMixin):
 
 
 def make_model(kind, features=None, **settings):
-    """A pipeline for one rung of the ladder. `kind` is one of: mean, one_stat, ridge_shared, ridge."""
+    """A pipeline for one rung of the ladder. `kind` is one of: mean, one_stat, ridge_shared, ridge, lasso."""
     features = list(features or FEATURES)
     spec = {
         "mean": ("raw", lambda: DummyRegressor(strategy="mean")),
         "one_stat": ("per_role", lambda: LinearRegression()),
         "ridge_shared": ("shared", lambda: Ridge(alpha=settings.get("alpha", 100.0))),
         "ridge": ("per_role", lambda: Ridge(alpha=settings.get("alpha", 100.0))),
+        "lasso": ("per_role", lambda: Lasso(alpha=settings.get("alpha", 0.003), max_iter=5000)),
     }[kind]
     if kind == "one_stat":
         features = ["cs_pm"]
