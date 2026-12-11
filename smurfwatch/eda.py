@@ -313,3 +313,72 @@ def trajectory(s_ctx, value, group_col, groups):
             rows.append({group_col: gname, "minute": minute, "mean": v.mean(), "lo": v.mean() - 1.96 * se,
                          "hi": v.mean() + 1.96 * se, "n": len(v)})
     return pd.DataFrame(rows)
+
+
+# ---- plots -------------------------------------------------------------------
+def _tier_axis(ax, present, rotate=0):
+    ax.set_xticks(range(len(present)))
+    ax.set_xticklabels([TIER_SHORT[t] for t in present], fontsize=8, rotation=rotate,
+                       ha="right" if 0 < rotate < 90 else "center")
+    ax.set_xlim(-0.6, len(present) - 0.4)
+
+
+def tier_box(ax, df, col, ylabel=None, tiers=TIER_ORDER, show_n=True, rotate=0):
+    """Thin box plots of one column by lobby tier, colored by the ordinal ramp, no outlier dots."""
+    present = [t for t in tiers if (df["lobby_tier"] == t).any()]
+    data = [df.loc[df["lobby_tier"] == t, col].dropna().values for t in present]
+    bp = ax.boxplot(data, positions=range(len(present)), widths=0.55, showfliers=False, patch_artist=True,
+                    medianprops={"color": INK, "linewidth": 1.4}, whiskerprops={"color": AXIS, "linewidth": 1},
+                    capprops={"color": AXIS, "linewidth": 1}, boxprops={"linewidth": 0})
+    for patch, t in zip(bp["boxes"], present):
+        patch.set_facecolor(TIER_COLORS[t]); patch.set_alpha(0.9)
+    _tier_axis(ax, present, rotate)
+    if show_n:
+        for i, d in enumerate(data):
+            ax.text(i, -0.02, f"n={len(d):,}", transform=ax.get_xaxis_transform(), ha="center", va="top",
+                    fontsize=6.5, color=INK2)
+        ax.tick_params(axis="x", pad=12)
+    if ylabel:
+        ax.set_ylabel(ylabel)
+    return present
+
+
+def tier_box_by_role(df, col, ylabel, title, roles=ROLE_ORDER, sharey=True, caveat=None):
+    fig, axes = plt.subplots(1, len(roles), figsize=(3.0 * len(roles), 3.6), sharey=sharey)
+    for ax, r in zip(axes, roles):
+        d = df[df["team_position"] == r]
+        tier_box(ax, d, col, ylabel if ax is axes[0] else None, show_n=False, rotate=90)
+        ax.set_title(f"{ROLE_SHORT[r]}  (n={d[col].notna().sum():,})", fontsize=10, fontweight="normal", color=INK2)
+    fig.suptitle(title, x=0.01, ha="left", fontsize=11, fontweight="bold")
+    if caveat:
+        fig.text(0.99, 0.95, caveat, ha="right", va="bottom", fontsize=8, color=INK2)
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    return fig, axes
+
+
+def two_group_bars(ax, table, value_col, lo_col, hi_col, label_col, color=SERIES[0], ylabel=None):
+    """Bars with interval whiskers for one measure across ordered categories."""
+    y = table[value_col].values
+    ax.bar(range(len(table)), y, color=color, width=0.6, alpha=0.9)
+    ax.errorbar(range(len(table)), y, yerr=[y - table[lo_col].values, table[hi_col].values - y],
+                fmt="none", ecolor=INK, elinewidth=1, capsize=3)
+    ax.set_xticks(range(len(table)))
+    ax.set_xticklabels(table[label_col], fontsize=8)
+    if ylabel:
+        ax.set_ylabel(ylabel)
+
+
+def heatmap(ax, corr, labels):
+    im = ax.imshow(corr, cmap=DIVERGING, vmin=-1, vmax=1)
+    ax.set_xticks(range(len(labels))); ax.set_yticks(range(len(labels)))
+    ax.set_xticklabels(labels, rotation=45, ha="right", fontsize=8); ax.set_yticklabels(labels, fontsize=8)
+    ax.grid(False)
+    for i in range(len(labels)):
+        for j in range(len(labels)):
+            v = corr[i, j]
+            ax.text(j, i, f"{v:.2f}", ha="center", va="center", fontsize=7,
+                    color="#ffffff" if abs(v) > 0.6 else INK)
+    cb = ax.figure.colorbar(im, ax=ax, fraction=0.04, pad=0.02)
+    cb.outline.set_visible(False)
+    cb.ax.tick_params(labelsize=8, length=0)
+    return im
