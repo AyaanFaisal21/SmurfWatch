@@ -374,3 +374,82 @@ def account_age_view(d, n_boot=500, seed=1):
                      "high-score rate, new": new["high"].mean(), "high-score rate, established": est["high"].mean(),
                      "rate ratio": new["high"].mean() / est["high"].mean(), "ratio lo": np.quantile(ratios, 0.025), "ratio hi": np.quantile(ratios, 0.975)})
     return pd.DataFrame(rows).set_index("lobbies")
+
+
+def real_account_check(d, proc="data/processed", recent_days=60, min_known=3, n_boot=400, seed=3):
+    """Does the score follow an account's real rank relative to its lobby?
+
+    Uses the current ranks in ranks.csv (a partial set of lookups) and the ranks of the sampled
+    players. The rank of a lobby is estimated in two ways:
+      "sampled player"  the rank of the sampled player who brought the match in;
+      "lobby median"    the median rank of the other players of the match whose rank is known,
+                        when there are `min_known` or more of them.
+    An account is out of place when its rank is 2 tiers or more above the lobby.
+    Returns (summary table, score by distance for each estimate, rows), or None when ranks.csv is missing.
+    """
+    path = Path(proc) / "ranks.csv"
+    if not path.exists():
+        return None
+
+    def rank_numbers(t):
+        return pd.Series([tiers.rank_to_number(a, b, c) for a, b, c in zip(t["tier"], t["division"], t["lp"])], index=t["player"].to_numpy())
+
+    ranks = pd.read_csv(path)
+    ranks = ranks[ranks["ranked_solo_found"].astype(str) == "True"].drop_duplicates("player")
+    sampled = rank_numbers(pd.read_csv(Path(proc) / "players.csv"))
+    known = pd.concat([rank_numbers(ranks), sampled])
+    known = known[~known.index.duplicated()]
+    x = d[d["days_before_latest"] <= recent_days].copy()
+    x["rank_no"] = x["player"].map(known)
+    x = x.dropna(subset=["rank_no"])
+    grp = x.groupby("match_id")["rank_no"]
+    x["known"] = grp.transform("size")
+    x["others_median"] = grp.transform(lambda g: pd.Series([np.median(np.delete(g.to_numpy(), i)) if len(g) > 1 else np.nan
+                                                             for i in range(len(g))], index=g.index))
+    x = x[~x["own_game"]].copy()
+    x["sampled player"] = (x["rank_no"] - x["anchor"].map(sampled)) / 4          # 4 divisions = 1 tier
+    x["lobby median"] = ((x["rank_no"] - x["others_median"]) / 4).where(x["known"] > min_known)
+    rng, rows, tables = np.random.default_rng(seed), [], {}
+    labels = ["2 or more below", "1 to 2 below", "within 1 tier", "1 to 2 above", "2 or more above"]
+    for label in ("sampled player", "lobby median"):
+        a = x.dropna(subset=[label]).groupby("player").agg(score=("score", "mean"), above=(label, "mean"), games=("score", "size"))
+        a["out_of_place"] = a["above"] >= 2
+        boots = [a.iloc[rng.integers(0, len(a), len(a))] for _ in range(n_boot)]
+        aucs = [roc_auc_score(b["out_of_place"], b["score"]) for b in boots if b["out_of_place"].nunique() == 2]
+        rhos = [stats.spearmanr(b["score"], b["above"]).statistic for b in boots]
+        rows.append({"lobby rank taken from": label, "accounts": len(a), "out of place": int(a["out_of_place"].sum()),
+                     "AUC": roc_auc_score(a["out_of_place"], a["score"]), "AUC lo": np.quantile(aucs, 0.025), "AUC hi": np.quantile(aucs, 0.975),
+                     "Spearman": stats.spearmanr(a["score"], a["above"]).statistic, "Spearman lo": np.quantile(rhos, 0.025), "Spearman hi": np.quantile(rhos, 0.975),
+                     "mean score, out of place": a.loc[a["out_of_place"], "score"].mean(),
+                     "mean score, within 1 tier": a.loc[a["above"].abs() < 1, "score"].mean(),
+                     "share of accounts with 1 or 2 games": (a["games"] <= 2).mean()})
+        bins = pd.cut(a["above"], [-np.inf, -2, -1, 1, 2, np.inf], labels=labels)
+        tables[label] = a.groupby(bins, observed=True).agg(accounts=("score", "size"), mean_score=("score", "mean"), sem=("score", "sem"))
+    return pd.DataFrame(rows).set_index("lobby rank taken from"), tables, x
+
+
+def old_games_check(d, pred, days=60):
+    """Are old games scored like recent ones? Only Iron to Diamond lobbies have old games."""
+    y, score = d["level"].to_numpy(), d["score"].to_numpy()
+    low, old, err = y < 7, (d["days_before_latest"] > days).to_numpy(), np.abs(pred - y)
+    rows = [{"games (Iron to Diamond lobbies)": name, "rows": int((low & m).sum()), "MAE of the skill model": err[low & m].mean(),
+             "mean score": score[low & m].mean(), "spread of the score": score[low & m].std()}
+            for name, m in ((f"older than {days} days", old), (f"last {days} days", ~old))]
+    return pd.DataFrame(rows).set_index("games (Iron to Diamond lobbies)")
+
+
+def lasso_columns(df, alpha=0.0003):
+    """How many columns the lasso keeps (coefficient not zero) when fitted on all rows."""
+    coef = M.make_model("lasso", alpha=alpha).fit(df[list(M.FEATURES) + ["role"]], df["level"].to_numpy())["model"].coef_
+    return int((coef != 0).sum()), int(len(coef))
+
+
+def fig_real_accounts(table):
+    fig, ax = plt.subplots(figsize=(7.5, 3.0))
+    M.dot_interval(ax, [f"{i}  (n={int(n)})" for i, n in zip(table.index, table["accounts"])], table["mean_score"],
+                   table["mean_score"] - 1.96 * table["sem"], table["mean_score"] + 1.96 * table["sem"],
+                   xlabel="Mean score of the account (0 = an ordinary player of the lobby)\nwhiskers: 95% interval of the mean",
+                   title="Score of real accounts, by current rank relative to the lobby")
+    ax.axvline(0, color=eda.AXIS, linewidth=0.8)
+    fig.tight_layout()
+    return fig
