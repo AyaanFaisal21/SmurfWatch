@@ -210,3 +210,106 @@ def anchor_table(x, g):
     per["champion_breadth"] = per["champions"] / per["games"]
     per["tier"] = pd.Categorical(per["tier"], TIER_ORDER)
     return per.sort_values("rank_number")
+
+
+# ---- statistics ----------------------------------------------------------------
+def bootstrap_ci(x, stat=np.mean, n_boot=2000, alpha=0.05, seed=439):
+    x = np.asarray(pd.Series(x).dropna(), dtype=float)
+    if len(x) < 2:
+        return (np.nan, np.nan)
+    rng = np.random.default_rng(seed)
+    draws = stat(rng.choice(x, size=(n_boot, len(x)), replace=True), axis=1)
+    return tuple(np.quantile(draws, [alpha / 2, 1 - alpha / 2]))
+
+
+def permutation_test(a, b, n_perm=5000, seed=439):
+    """Two-sided permutation test of the difference in means, a minus b."""
+    a, b = (np.asarray(pd.Series(v).dropna(), dtype=float) for v in (a, b))
+    if len(a) < 2 or len(b) < 2:
+        return np.nan, np.nan
+    observed = a.mean() - b.mean()
+    pooled = np.concatenate([a, b])
+    rng = np.random.default_rng(seed)
+    count = 0
+    for _ in range(n_perm):
+        rng.shuffle(pooled)
+        count += abs(pooled[:len(a)].mean() - pooled[len(a):].mean()) >= abs(observed)
+    return observed, (count + 1) / (n_perm + 1)
+
+
+def wilson_ci(k, n, z=1.96):
+    if n == 0:
+        return (np.nan, np.nan)
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return centre - half, centre + half
+
+
+def spearman_table(x, cols=FEATURES, by_role=True):
+    """Spearman correlation of each feature with the lobby tier index, pooled and per role."""
+    rows = []
+    for c in cols:
+        d = x[[c, "tier_idx", "team_position"]].dropna()
+        row = {"feature": FEATURES.get(c, c), "pooled": stats.spearmanr(d[c], d["tier_idx"]).statistic}
+        if by_role:
+            for r in ROLE_ORDER:
+                dr = d[d["team_position"] == r]
+                row[ROLE_SHORT[r]] = stats.spearmanr(dr[c], dr["tier_idx"]).statistic if len(dr) > 10 else np.nan
+        rows.append(row)
+    return pd.DataFrame(rows).set_index("feature")
+
+
+def adjacent_tier_auc(x, col, role=None):
+    """How well one feature separates each tier from the next one up (AUC, higher tier = positive)."""
+    d = x if role is None else x[x["team_position"] == role]
+    rows = []
+    for lo, hi in zip(TIER_ORDER[:-1], TIER_ORDER[1:]):
+        a = d.loc[d["lobby_tier"] == lo, col].dropna()
+        b = d.loc[d["lobby_tier"] == hi, col].dropna()
+        if len(a) < 10 or len(b) < 10:
+            continue
+        y = np.r_[np.zeros(len(a)), np.ones(len(b))]
+        rows.append({"lower": TIER_SHORT[lo], "upper": TIER_SHORT[hi], "AUC": roc_auc_score(y, np.r_[a, b]),
+                     "n lower": len(a), "n upper": len(b)})
+    return pd.DataFrame(rows)
+
+
+def partial_spearman(x, col, control="gold_pm"):
+    """Spearman of col with tier index, raw and after removing a linear effect of the control, per role."""
+    rows = []
+    for r in ROLE_ORDER:
+        d = x.loc[x["team_position"] == r, [col, control, "tier_idx"]].dropna()
+        if len(d) < 20:
+            continue
+        raw = stats.spearmanr(d[col], d["tier_idx"]).statistic
+        resid_col = d[col] - np.polyval(np.polyfit(d[control], d[col], 1), d[control])
+        resid_tier = d["tier_idx"] - np.polyval(np.polyfit(d[control], d["tier_idx"], 1), d[control])
+        rows.append({"role": ROLE_SHORT[r], "raw rho": raw, f"rho given {control}": stats.spearmanr(resid_col, resid_tier).statistic, "n": len(d)})
+    return pd.DataFrame(rows).set_index("role")
+
+
+def binned_means(x, y, bins):
+    """Mean of y per bin of x with bootstrap intervals."""
+    d = pd.DataFrame({"x": x, "y": y}).dropna()
+    d["bin"] = pd.cut(d["x"], bins)
+    rows = []
+    for b, grp in d.groupby("bin", observed=True):
+        lo, hi = bootstrap_ci(grp["y"])
+        rows.append({"bin": b, "x_mid": grp["x"].median(), "mean": grp["y"].mean(), "lo": lo, "hi": hi, "n": len(grp)})
+    return pd.DataFrame(rows)
+
+
+def trajectory(s_ctx, value, group_col, groups):
+    """Mean and normal-approximation 95% band of value per minute per group."""
+    rows = []
+    for gname in groups:
+        d = s_ctx[s_ctx[group_col] == gname]
+        for minute, grp in d.groupby("minute"):
+            v = grp[value].dropna()
+            if len(v) < 5:
+                continue
+            se = v.std(ddof=1) / np.sqrt(len(v))
+            rows.append({group_col: gname, "minute": minute, "mean": v.mean(), "lo": v.mean() - 1.96 * se,
+                         "hi": v.mean() + 1.96 * se, "n": len(v)})
+    return pd.DataFrame(rows)
