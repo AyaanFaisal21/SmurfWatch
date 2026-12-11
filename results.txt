@@ -1,0 +1,482 @@
+
+
+================================================================================================
+1. DATA: load the tables and test them
+================================================================================================
+Data folder: data/processed
+All data checks passed.
+
+Size of the data
+  sampled players   150
+  anchor games      2017
+  matches           2000
+  participant rows  20000
+  snapshot rows     117380
+  first game (UTC)  2025-04-01
+  last game (UTC)   2026-12-11
+  patches           15.10, 15.13, 15.16, 15.19, 15.20, 15.23, 15.24, 15.6, 15.7, 15.9, 16.1, 16.10, 16.11, 16.12, 16.13, 16.14, 16.15, 16.16, 16.17, 16.18, 16.19, 16.2, 16.20, 16.21, 16.22, 16.23, 16.24, 16.3, 16.4, 16.5, 16.6, 16.7, 16.8, 16.9
+
+
+================================================================================================
+2. DATA: sample, cleaning, label and features
+================================================================================================
+
+The sample by tier
+tier                               IRON  BRONZE  SILVER    GOLD  PLATINUM  EMERALD  DIAMOND  MASTER  GRANDMASTER  CHALLENGER
+sampled players                   15.00   15.00   15.00   15.00     15.00     15.0    15.00   15.00        15.00       15.00
+matches                          197.00  181.00  203.00  210.00    210.00    210.0   210.00  204.00       191.00      189.00
+win rate of the sampled players    0.44    0.46    0.43    0.46      0.43      0.5     0.55    0.52         0.55        0.62
+Distinct accounts in all matches: 14,764
+
+Cleaning log
+                                                   rule  matches removed  participant rows removed  matches left  participant rows left
+0                    ranked solo queue only (queue 420)                0                         0          2000                  20000
+1      drop remakes: early surrender or under 5 minutes               60                       600          1940                  19400
+2           drop participant rows with no assigned role                0                         1          1940                  19399
+3  drop matches that no longer have 10 participant rows                1                         9          1939                  19390
+
+Model table: 19,168 rows, 1,917 matches, 148 sampled players, 14,134 accounts
+
+Rows per level (the label: Iron = 0 to Master+ = 7)
+      Iron  Bronze  Silver  Gold  Plat  Emerald  Diamond  Master+
+rows  1798    1710    1930  1980  2020     1990     2020     5720
+
+The 18 features
+                        group                     feature              column  share missing
+0   farming and early economy           Gold at minute 10             gold_10          0.000
+1   farming and early economy             CS at minute 10               cs_10          0.000
+2   farming and early economy             XP at minute 10               xp_10          0.000
+3   farming and early economy               CS per minute               cs_pm          0.000
+4   farming and early economy      Downtime CS per minute      downtime_cs_pm          0.000
+5   farming and early economy    Downtime gold per minute    downtime_gold_pm          0.000
+6                      vision     Vision score per minute           vision_pm          0.000
+7                      vision    Control wards per minute    control_wards_pm          0.000
+8                      vision   Ward takedowns per minute   ward_takedowns_pm          0.000
+9        combat and team play          Kill participation                  kp          0.000
+10       combat and team play        Share of team damage           dmg_share          0.000
+11       combat and team play           Damage per minute              dmg_pm          0.000
+12       combat and team play           Deaths per minute           deaths_pm          0.000
+13       combat and team play             Gold per minute             gold_pm          0.000
+14       combat and team play       Solo kills per minute       solo_kills_pm          0.000
+15       combat and team play     Own objectives attended        obj_presence          0.024
+16       combat and team play  Enemy objectives contested  enemy_obj_presence          0.024
+17       combat and team play         Turret plates taken              plates          0.000
+
+Age and length of the matches, by lobby tier
+lobby_tier                            IRON  BRONZE  SILVER  GOLD  PLATINUM  EMERALD  DIAMOND  MASTER  GRANDMASTER  CHALLENGER
+median days before the newest match  164.0    68.0   184.5  18.0     120.0     47.0     37.0     2.0          2.0         2.0
+median game length in minutes         29.7    30.4    31.1  30.2      29.7     29.1     28.7    28.2         28.0        27.6
+Matches older than 60 days: 38.7%
+
+[figure] figures/extra_match_age_and_length.png
+
+
+================================================================================================
+3. EXPLORATION
+================================================================================================
+
+[figure] figures/fig1_gold_at_10_by_tier_and_role.png
+
+Rank correlation of each statistic with the lobby tier, by role
+                                   pooled   Top  Jungle   Mid   Bot  Support
+feature                                                                     
+Total gold at minute 10              0.19  0.16    0.33  0.30  0.24     0.05
+CS at minute 10                      0.26  0.36    0.43  0.44  0.45    -0.05
+Gold lead on lane opponent at 14     0.00  0.00    0.00  0.00  0.00     0.00
+XP lead on lane opponent at 14       0.00  0.00    0.00  0.00  0.00     0.00
+Share of team damage to champions    0.01 -0.06    0.14  0.06  0.11    -0.25
+Kill participation                   0.14  0.07    0.23  0.12  0.10     0.26
+Gold per minute                      0.13  0.11    0.24  0.22  0.22    -0.11
+CS per minute                        0.28  0.39    0.41  0.48  0.55    -0.25
+Vision score per minute              0.14  0.15    0.24  0.15  0.05     0.53
+Downtime CS per minute               0.29  0.43    0.41  0.49  0.53    -0.10
+Share of own objectives attended     0.04 -0.02    0.10 -0.02  0.03     0.10
+Strongest pooled statistic: Downtime CS per minute (rho = 0.29); strongest role for it: Bot
+
+AUC of that statistic between neighbouring tiers (0.5 = no separation)
+                 all roles  Bot only
+lower   upper                       
+Iron    Bronze       0.576     0.688
+Bronze  Silver       0.547     0.577
+Silver  Gold         0.529     0.561
+Gold    Plat         0.546     0.607
+Plat    Emerald      0.528     0.561
+Emerald Diamond      0.534     0.550
+Diamond Master       0.520     0.502
+Master  GM           0.538     0.590
+GM      Chall        0.489     0.478
+
+New accounts: 7.2% of rows; 21.9% in Iron, 0.8% in Challenger
+
+New accounts against established accounts of the same lobby tier
+  lobby tier  n new  n established  mean index, new  mean index, established  difference  permutation p
+0       Iron    403           1437           -0.204                    0.055      -0.258          0.000
+1     Bronze    235           1485           -0.077                    0.010      -0.087          0.076
+2     Silver    144           1811            0.184                   -0.016       0.200          0.001
+3       Gold    193           1817            0.104                   -0.013       0.117          0.028
+4       Plat    143           1917            0.103                   -0.011       0.114          0.056
+5    Emerald    110           1910            0.149                   -0.010       0.159          0.017
+6    Diamond     60           1970           -0.012                   -0.001      -0.011          0.892
+7     Master     55           1965            0.014                   -0.002       0.016          0.862
+8         GM     28           1812            0.269                   -0.004       0.273          0.039
+9      Chall     16           1869            0.205                   -0.002       0.207          0.220
+
+[figure] figures/fig2_new_accounts_vs_lobby.png
+
+Is winning evidence? Win counts of the sampled players
+  sampled players with 14 games                     71
+  players at 11 wins or more, observed              2
+  players at 11 wins or more, expected from chance  2.037
+  players with 10 games or more                     141
+  dispersion against a fair coin, chi-square        165
+  dispersion against a fair coin, p                 0.08187
+
+[figure] figures/extra_win_counts.png
+
+Teams with a new account
+  games of teams with a new account     1057
+  win rate of teams with a new account  0.5024
+  win rate of the other teams           0.4991
+  chi-square p                          0.8853
+
+Which statistics move together
+  farming statistics, lowest correlation with each other               0.603
+  farming statistics, highest correlation with each other              0.6352
+  vision score per minute, largest correlation with another statistic  0.1292
+
+[figure] figures/extra_correlation_of_statistics.png
+
+
+================================================================================================
+4. SKILL MODEL: leakage rules, model ladder, bias and variance
+================================================================================================
+
+Sampled players per level and fold (a sampled player is in one fold only)
+fold     0  1  2  3  4
+Iron     3  3  3  3  3
+Bronze   3  3  3  3  3
+Silver   3  3  3  3  3
+Gold     3  3  3  3  3
+Plat     3  3  3  3  3
+Emerald  3  3  3  3  3
+Diamond  3  3  3  3  3
+Master+  9  9  9  8  8
+
+The leakage trap: what the model is allowed to see
+                                                              R2    MAE
+The player's own statistics (18 columns)                   0.413  1.522
+Averages of the other nine players (5 columns)             0.740  0.940
+Pace of the game: length and kills per minute (2 columns) -0.066  2.130
+
+Does the way of splitting change the score?
+                              R2    MAE
+split                                  
+random rows                0.420  1.514
+grouped by match           0.413  1.520
+grouped by sampled player  0.413  1.522
+OK   R2 from the player's own statistics: 0.413 here, 0.41 in the report
+OK   R2 from the averages of the other nine players: 0.740 here, 0.74 in the report
+
+The model ladder (report Table 2)
+                                  MAE  MAE spread     R2  R2 spread  Spearman  train MAE
+model                                                                                   
+Mean of the training data       2.154       0.021 -0.002      0.002       NaN      2.153
+One statistic: CS per minute    1.853       0.027  0.196      0.018     0.427      1.852
+Ridge, one slope for all roles  1.708       0.023  0.297      0.028     0.541      1.704
+Ridge, one slope per role       1.543       0.024  0.406      0.024     0.636      1.532
+Lasso, one slope per role       1.544       0.023  0.406      0.024     0.636      1.532
+Decision tree                   1.701       0.023  0.274      0.033     0.516      1.571
+Gradient boosting               1.513       0.030  0.414      0.026     0.630      1.173
+Neural network                  1.514       0.023  0.412      0.025     0.632      1.437
+
+Settings chosen on the inner folds, one per outer fold
+  Ridge, one slope for all roles  alpha: 0.1, 0.1, 0.1, 0.1, 0.1
+  Ridge, one slope per role       alpha: 0.1, 0.1, 0.1, 0.1, 0.1
+  Lasso, one slope per role       alpha: 0.0003, 0.0003, 0.0003, 0.0003, 0.0003
+  Decision tree                   max_depth: 6, 6, 8, 6, 8
+  Gradient boosting               learning_rate: 0.1, 0.1, 0.1, 0.1, 0.1; max_depth: 6, 6, 6, 6, 6
+  Neural network                  alpha: 0.01, 0.0001, 0.01, 0.0001, 0.0001; hidden_layer_sizes: (32,), (32,), (64, 32), (64, 32), (64, 32)
+
+[figure] figures/extra_model_ladder.png
+Lasso keeps 89 of 95 columns.
+OK   MAE of gradient boosting: 1.513 here, 1.51 in the report
+OK   MAE of ridge with one slope per role: 1.543 here, 1.54 in the report
+
+Decision tree: error against depth
+max_depth       1      2      3      4      6      8     10     14  no limit
+training    2.001  1.879  1.766  1.725  1.625  1.489  1.263  0.624     0.000
+validation  2.006  1.893  1.786  1.752  1.702  1.697  1.743  1.931     2.059
+
+Validation error against the number of sampled players in training
+players   10.4   21.0   49.0   80.0   118.4
+model                                      
+boosting  1.656  1.591  1.555  1.521  1.513
+ridge     1.604  1.568  1.553  1.546  1.543
+
+[figure] figures/fig3_bias_variance.png
+
+Extra loss when accounts that the model saw in training are removed
+          shared accounts: normal  shared accounts: strict  one-fold accounts: normal  one-fold accounts: strict  extra loss on shared accounts
+model                                                                                                                                          
+ridge                       1.656                    1.811                      1.908                      2.058                          0.007
+boosting                    1.591                    1.782                      1.837                      2.012                          0.017
+network                     1.565                    1.748                      1.798                      1.965                          0.016
+
+Gradient boosting by true level
+                 Iron  Bronze  Silver  Gold  Plat  Emerald  Diamond  Master+
+mean prediction  2.15    2.90    3.45  3.82  4.28     4.59     5.01     5.35
+MAE              2.16    1.99    1.64  1.27  1.07     1.03     1.15     1.66
+One true level moves the mean prediction by 0.44 levels.
+
+[figure] figures/fig4_predicted_vs_true.png
+
+Ridge by feature group
+                             columns     R2  R2 spread    MAE
+features                                                     
+farming and early economy          6  0.278      0.017  1.732
+vision                             3  0.150      0.025  1.925
+combat and team play               9  0.145      0.009  1.929
+farming and vision together        9  0.356      0.025  1.617
+all 18 features                   18  0.406      0.024  1.543
+
+Each statistic alone: rank correlation with the level, by role
+                             Top  Jungle   Mid   Bot  Support
+Gold at minute 10           0.16    0.33  0.31  0.24     0.05
+CS at minute 10             0.36    0.42  0.44  0.44    -0.05
+XP at minute 10             0.05    0.45  0.11  0.31    -0.21
+CS per minute               0.40    0.41  0.48  0.55    -0.25
+Downtime CS per minute      0.43    0.41  0.50  0.54    -0.10
+Downtime gold per minute    0.34    0.44  0.42  0.49    -0.05
+Vision score per minute     0.15    0.24  0.15  0.04     0.53
+Control wards per minute    0.11    0.27  0.13  0.07     0.44
+Ward takedowns per minute   0.26    0.38  0.35  0.33     0.40
+Kill participation          0.05    0.22  0.12  0.09     0.26
+Share of team damage       -0.06    0.14  0.07  0.11    -0.25
+Damage per minute          -0.06    0.10  0.05  0.08    -0.24
+Deaths per minute          -0.06   -0.09 -0.07 -0.07    -0.03
+Gold per minute             0.10    0.24  0.23  0.22    -0.10
+Solo kills per minute      -0.14   -0.11 -0.09 -0.08    -0.15
+Own objectives attended    -0.02    0.10 -0.02  0.03     0.10
+Enemy objectives contested -0.03   -0.10 -0.06 -0.02     0.00
+Turret plates taken        -0.02    0.05  0.02  0.01    -0.08
+
+The statistics together: ridge coefficient, by role
+                             Top  Jungle   Mid   Bot  Support
+Gold at minute 10           0.40    0.16  0.56  0.04     0.26
+CS at minute 10             0.42   -0.22  0.54 -0.08     0.18
+XP at minute 10            -0.60    0.69 -0.59  0.28    -0.24
+CS per minute               0.98    0.83  0.88  1.15    -0.49
+Downtime CS per minute      0.46   -0.31  0.34  0.30     0.01
+Downtime gold per minute   -0.18    0.56 -0.14  0.24     0.12
+Vision score per minute    -0.00   -0.06 -0.11 -0.40     1.00
+Control wards per minute    0.02    0.34  0.07  0.10     0.08
+Ward takedowns per minute   0.37    0.53  0.52  0.56     0.10
+Kill participation          0.50    0.47  0.31  0.25     0.29
+Share of team damage       -0.58   -0.16 -0.31 -0.50     0.24
+Damage per minute           0.13   -0.05  0.13  0.28    -0.52
+Deaths per minute           0.15    0.47  0.31  0.41     0.02
+Gold per minute            -0.38   -0.16 -0.09 -0.17     0.00
+Solo kills per minute      -0.20   -0.41 -0.28 -0.19    -0.13
+Own objectives attended    -0.10    0.03 -0.17 -0.04     0.02
+Enemy objectives contested -0.07   -0.09 -0.10  0.01    -0.07
+Turret plates taken        -0.12   -0.03 -0.07 -0.17    -0.20
+
+[figure] figures/extra_statistics_alone_and_together.png
+
+
+================================================================================================
+5. DETECTION: planted test, thresholds, precision
+================================================================================================
+
+Mean honest score by level, for two ways to fit the native expectation
+                                Iron  Bronze  Silver   Gold   Plat  Emerald  Diamond  Master+
+line fitted on single games   -0.189  -0.122  -0.071 -0.039  0.003     0.03    0.067    0.098
+line fitted on level averages -0.001  -0.001   0.000 -0.000  0.000     0.00    0.000    0.000
+
+Detection with ten-game windows (report Table 3)
+gap                       1        2        3       4       5
+accounts            128.000  116.000  102.000  87.000  72.000
+AUC                   0.705    0.843    0.937   0.973   0.994
+AUC lo                0.678    0.811    0.909   0.951   0.987
+AUC hi                0.737    0.879    0.961   0.988   0.999
+recall at 5%          0.268    0.502    0.752   0.917   0.972
+recall at 5% lo       0.201    0.429    0.687   0.863   0.929
+recall at 5% hi       0.335    0.574    0.816   0.965   1.000
+recall at 1%          0.039    0.171    0.422   0.643   0.858
+recall at 1% lo       0.016    0.119    0.347   0.564   0.799
+recall at 1% hi       0.066    0.220    0.495   0.727   0.917
+realized FPR at 5%    0.056    0.056    0.056   0.056   0.056
+realized FPR at 1%    0.015    0.015    0.015   0.015   0.015
+
+[figure] figures/fig5_detection_grid.png
+OK   AUC at a gap of 3 levels, 10 games: 0.937 here, 0.94 in the report
+OK   recall of the review flag at a gap of 3 levels: 0.752 here, 0.75 in the report
+OK   recall of the strict flag at a gap of 3 levels: 0.422 here, 0.42 in the report
+
+Candidate scoring models at gaps of 2, 3 and 4 levels
+skill model          One statistic: CS per minute  Ridge, farming and vision only  Ridge, one slope per role  Gradient boosting  Neural network
+AUC, gap 2                                  0.711                           0.805                      0.830              0.843           0.837
+AUC, gap 3                                  0.797                           0.904                      0.926              0.937           0.933
+AUC, gap 4                                  0.879                           0.955                      0.966              0.973           0.974
+recall at 5%, gap 2                         0.155                           0.357                      0.383              0.502           0.463
+recall at 5%, gap 3                         0.261                           0.574                      0.629              0.752           0.727
+recall at 5%, gap 4                         0.397                           0.764                      0.846              0.917           0.894
+recall at 1%, gap 2                         0.030                           0.218                      0.197              0.171           0.209
+recall at 1%, gap 3                         0.061                           0.416                      0.397              0.422           0.479
+recall at 1%, gap 4                         0.142                           0.662                      0.651              0.643           0.715
+realized FPR at 5%                          0.058                           0.053                      0.054              0.056           0.052
+realized FPR at 1%                          0.013                           0.012                      0.012              0.015           0.017
+
+Gradient boosting minus ridge: paired bootstrap of the recall
+   gap false positive rate  Gradient boosting  Ridge, one slope per role  difference     lo     hi
+0    2                  5%              0.501                      0.377       0.124  0.028  0.209
+1    2                  1%              0.147                      0.191      -0.044 -0.179  0.174
+2    3                  5%              0.761                      0.629       0.132  0.054  0.209
+3    3                  1%              0.360                      0.396      -0.036 -0.226  0.256
+4    4                  5%              0.913                      0.843       0.070  0.007  0.114
+5    4                  1%              0.640                      0.660      -0.020 -0.232  0.223
+
+Why more games only help so much: the noise of the honest score
+  signal per level of gap             0.336
+  spread from game to game            0.916
+  spread that stays with the account  0.4145
+
+Noise of the window mean, by number of games
+games                1      3      5      10
+measured spread   0.998  0.682  0.575  0.502
+two-number model  1.005  0.672  0.583  0.506
+Largest difference between this noise model and the measured AUC over the 20 cells: 0.026
+
+Predicted recall of the strict flag with more games
+       10 games  20 games  50 games  limit
+gap 2      0.16      0.19      0.22   0.24
+gap 3      0.37      0.44      0.50   0.54
+gap 4      0.63      0.72      0.78   0.82
+
+Review flag: 10,000 accounts, 5% of them smurfs three levels above their lobby (report Table 4)
+        flagged  not flagged
+smurf       376          124
+honest      532         8968
+Review flag: precision 41%; at a base rate of 1%: 12%
+
+Strict flag: 10,000 accounts, 5% of them smurfs three levels above their lobby (report Table 4)
+        flagged  not flagged
+smurf       211          289
+honest      141         9359
+Strict flag: precision 60%; at a base rate of 1%: 22%
+
+[figure] figures/fig6_precision_by_base_rate.png
+
+
+================================================================================================
+6. ERROR ANALYSIS: dominance, false alarms, misses, bias, real ranks
+================================================================================================
+
+"He just had a good game": the dominance rule
+  share of games that are dominant      0.1356
+  accounts                              141
+  dominant rate in own games            0.1285
+  dispersion chi2                       206.7
+  dispersion df                         140
+  dispersion p                          0.0002116
+  spearman of dominant share and score  0.2237
+  mean score of dominant games          0.2788
+  mean score of other games             -0.04368
+
+Accounts by number of dominant games, observed against chance
+  dominant games  accounts observed  expected by chance
+0      3 or more                 34                33.5
+1      4 or more                 20                11.4
+2      5 or more                  9                 2.9
+3      6 or more                  2                 0.6
+
+Planted test with all games (A) and with dominant games only (B)
+     A: all games  B: dominant against dominant  planted dominant games  native dominant games
+gap                                                                                           
+1           0.607                         0.587                     232                    243
+2           0.689                         0.667                     219                    243
+3           0.772                         0.752                     200                    243
+4           0.837                         0.837                     185                    243
+5           0.888                         0.866                     160                    243
+
+Accounts at the two thresholds
+  honest accounts flagged in most windows at 5%  6
+  honest accounts flagged in most windows at 1%  2
+  honest accounts                                141
+  gap 3 planted accounts                         102
+  gap 3 missed in most windows                   23
+  native score of missed accounts                -0.4826
+  native score of caught accounts                0.1728
+  spearman native and planted score              0.8255
+  spearman score and win rate                    0.1133
+  p score and win rate                           0.1808
+  spearman score and summoner level              -0.04133
+
+Honest accounts with the highest scores
+             level     role  games  score  champions  summoner_level  win_rate  dominant_games  flag rate 5%  flag rate 1%
+account 1   Bronze      Bot     13   1.45          3             297      0.54               4          1.00          1.00
+account 2     Gold  Support     13   1.12          4              34      0.38               2          1.00          0.90
+account 3     Plat      Top     13   0.86          5             108      0.31               1          0.75          0.15
+account 4     Plat      Top     14   0.80         12             301      0.29               1          0.90          0.00
+account 5  Master+      Top     13   0.73          2            1576      0.69               3          0.80          0.00
+account 6  Diamond      Bot     13   0.72          2              93      0.77               3          0.85          0.00
+account 7  Master+  Support     13   0.61          5             383      0.69               1          0.45          0.00
+account 8  Diamond      Bot     14   0.61         10             600      0.36               2          0.45          0.00
+
+False alarms by level
+                                  Iron  Bronze  Silver  Gold   Plat  Emerald  Diamond  Master+
+accounts                          13.0   12.00    14.0  15.0  15.00    15.00    15.00    42.00
+mean flag rate at 5%               0.0    0.12     0.0   0.1   0.14     0.02     0.09     0.03
+accounts flagged in most windows   0.0    1.00     0.0   1.0   2.00     0.00     1.00     1.00
+
+False alarms by role
+                                    Top  Jungle   Mid   Bot  Support
+accounts                          30.00    27.0  29.0  31.0    24.00
+mean flag rate at 5%               0.11     0.0   0.0   0.1     0.06
+accounts flagged in most windows   3.00     0.0   0.0   2.0     1.00
+
+Recall by role
+        Top  Jungle   Mid   Bot  Support
+gap 2  0.62    0.47  0.47  0.51     0.42
+gap 3  0.77    0.89  0.73  0.75     0.61
+gap 4  0.89    0.99  0.98  0.88     0.83
+
+New accounts against established accounts
+lobbies                       Iron to Silver  Gold to Emerald  Diamond and Master+
+new accounts                         669.000          372.000              117.000
+rows of new accounts                 768.000          440.000              158.000
+mean score, new                       -0.107            0.052               -0.071
+mean score, established                0.017           -0.004                0.002
+difference                            -0.125            0.056               -0.072
+diff lo                               -0.207           -0.084               -0.252
+diff hi                               -0.025            0.163                0.031
+high-score rate, new                   0.078            0.077                0.013
+high-score rate, established           0.091            0.054                0.019
+rate ratio                             0.860            1.430                0.666
+ratio lo                               0.675            0.896                0.000
+ratio hi                               1.128            2.045                1.689
+
+Old games against recent games
+                                 rows  MAE of the skill model  mean score  spread of the score
+games (Iron to Diamond lobbies)                                                               
+older than 60 days               7419                   1.530        -0.0                1.072
+last 60 days                     6029                   1.354        -0.0                1.030
+
+A first look at real ranks: score against current rank relative to the lobby
+lobby rank taken from                sampled player  lobby median
+accounts                                   2731.000      2337.000
+out of place                                 25.000        13.000
+AUC                                           0.461         0.637
+AUC lo                                        0.337         0.527
+AUC hi                                        0.584         0.748
+Spearman                                      0.049         0.081
+Spearman lo                                   0.018         0.044
+Spearman hi                                   0.083         0.123
+mean score, out of place                     -0.130         0.357
+mean score, within 1 tier                    -0.031        -0.026
+share of accounts with 1 or 2 games           0.856         0.843
+
+[figure] figures/extra_real_accounts_first_look.png
+
+
+Done in 1.7 minutes. The figures are in the figures folder.
