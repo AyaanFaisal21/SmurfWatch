@@ -101,3 +101,37 @@ What we do: use only the player's own statistics, report detection with and with
 **A21. Levels are treated as equally spaced.**
 The regression target is 0 to 7. The step from Iron to Bronze counts the same as the step from Diamond to Master+. Real skill steps are not equal, and Master+ covers three tiers.
 Effect: errors in levels are not comparable across the scale. Results are reported by level.
+
+**A22. The planted test moves a stat line, not a player.**
+A planted smurf is a real player of a higher level whose games are scored against a lobby of a lower level. The statistics stay as the player produced them against opponents of the player's own level. A real smurf plays against weaker opponents, picks champions for that purpose, and can play with friends.
+Effect: the detection numbers are a simulation. Against weaker opponents the statistics would probably be better, so recall is probably a lower bound in that respect. The report says so in Sections 5.2 and 5.7.
+
+**A23. A window is a random draw from the games of an account.**
+The 10 games of a window are drawn at random from the 13 or 14 games of a sampled player, 20 draws per account. They are not consecutive games.
+Effect: streaks and learning inside a window are not modeled.
+
+**A24. The honest group is every sampled player.**
+No sampled player has a label. The group can contain real smurfs.
+Effect: the thresholds are stricter than necessary, and some "false alarms" can be correct flags.
+
+**A25. The thresholds come from accounts of the training folds.**
+The review flag is the 95th percentile and the strict flag is the 99th percentile of window scores of honest training accounts. With about 113 training accounts, one or two accounts set the strict threshold.
+Effect: the realized false positive rates on held-out accounts are 5.6% and 1.5%, and the strict numbers have wide intervals.
+
+**A26. The native expectation is a line fitted on level averages.**
+A line fitted on single games left a tilt in the honest score (-0.19 in Iron, +0.10 in Master+), because the lobby reference is noisy. The final line is fitted on the mean of each level.
+Effect: the mean honest score is 0.00 at every level.
+
+**A27. The scoring model was chosen on the held-out predictions that also give the final numbers.**
+Ridge, gradient boosting and the neural network were compared on the same folds, and gradient boosting was chosen for scoring.
+Effect: a small optimism. The report shows ridge next to boosting, and the paired bootstrap interval for the difference.
+
+**A28. Gradient boosting runs with early stopping off.**
+The default early stopping of scikit-learn uses a random split inside the training data, which breaks the grouping by sampled player. The model uses 200 trees, and depth and learning rate are tuned on grouped inner folds.
+
+**A29. The check against real ranks uses partial lookups.**
+`ranks.csv` in the submission has 2,853 lookups out of about 8,100 planned. The rank of a lobby is estimated in two ways: the rank of the one sampled player, and the median rank of at least three other players of the match whose rank is known. An account is out of place when its rank is 2 tiers or more above that estimate.
+Effect: 25 and 13 out-of-place accounts. The result is a hint, not a finding. The two estimates disagree, which shows that the tier of one player is a noisy label for a lobby.
+
+**A30. Library versions change the last digits.**
+The report numbers come from pandas 2.3.1, NumPy 2.3.1, SciPy 1.16.2, scikit-learn 1.7.2 and Matplotlib 3.10.6. With scikit-learn 1.10.0 the error of the skill model changes by 0.005 levels or less, AUC by 0.001, and the recall of the strict flag by up to 0.05.
