@@ -532,3 +532,15 @@ def confusion_counts(recall, fpr, base_rate, population=10_000):
     smurfs, honest = population * base_rate, population * (1 - base_rate)
     return pd.DataFrame({"flagged": [smurfs * recall, honest * fpr], "not flagged": [smurfs * (1 - recall), honest * (1 - fpr)]},
                         index=["smurf", "honest"]).round(0).astype(int)
+
+
+def dominant_games(df, q=0.75):
+    """The hand-written rule for one game: the gold lead on the lane opponent at minute 14 and
+    the share of team gold at minute 20 are both in the top quarter for the level and role.
+    The two cut points for a fold come from the rows of the other folds (rule L9)."""
+    out, fold = np.zeros(len(df), dtype=bool), df["fold"].to_numpy()
+    for k in np.unique(fold):
+        cuts = df[fold != k].groupby(["level", "role"], observed=True)[["lane_lead_14", "team_gold_share"]].quantile(q)
+        te = df[fold == k].join(cuts, on=["level", "role"], rsuffix="_cut")
+        out[fold == k] = ((te["lane_lead_14"] >= te["lane_lead_14_cut"]) & (te["team_gold_share"] >= te["team_gold_share_cut"])).to_numpy()
+    return out
