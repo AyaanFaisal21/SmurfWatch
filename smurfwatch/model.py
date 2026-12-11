@@ -212,3 +212,47 @@ def make_model(kind, features=None, **settings):
 def metrics(y, pred):
     return {"MAE": mean_absolute_error(y, pred), "R2": r2_score(y, pred),
             "Spearman": stats.spearmanr(y, pred).statistic if np.std(pred) > 0 else np.nan}
+
+
+def run_model(kind, df, features=None, grid=None, settings=None, fold_col="fold", inner_splits=3, n_jobs=-1,
+              strict_accounts=False):
+    """Out-of-fold predictions of one model, and its scores per fold.
+
+    With `grid`, the setting with the lowest validation error on grouped inner folds of the
+    training data is used for that outer fold (rule L6). With `strict_accounts`, every
+    training row of an account that also plays in the held-out fold is removed first.
+    Returns (predictions, table).
+    """
+    features = list(features or FEATURES)
+    X, y = df[features + ["role"]], df["level"].to_numpy(dtype=float)
+    fold, groups, players = df[fold_col].to_numpy(), df["anchor"].to_numpy(), df["player"].to_numpy()
+    pred, rows = np.full(len(df), np.nan), []
+    for k in np.unique(fold):
+        tr, te = fold != k, fold == k
+        if strict_accounts:
+            tr = tr & ~np.isin(players, players[te])
+        model, chosen = make_model(kind, features, **(settings or {})), {}
+        if grid:
+            search = GridSearchCV(model, {f"model__{p}": v for p, v in grid.items()}, cv=GroupKFold(inner_splits),
+                                  scoring="neg_mean_absolute_error", n_jobs=N_JOBS if n_jobs == -1 else n_jobs)
+            search.fit(X[tr], y[tr], groups=groups[tr])
+            model, chosen = search.best_estimator_, {p.replace("model__", ""): v for p, v in search.best_params_.items()}
+        else:
+            model.fit(X[tr], y[tr])
+        pred[te] = model.predict(X[te])
+        rows.append({"fold": k, **metrics(y[te], pred[te]), "train MAE": mean_absolute_error(y[tr], model.predict(X[tr])),
+                     **chosen})
+    return pred, pd.DataFrame(rows)
+
+
+def ladder_table(results):
+    """Mean and spread across folds for each model. `results` maps a label to a fold table."""
+    rows = []
+    for label, table in results.items():
+        row = {"model": label, "MAE": table["MAE"].mean(), "MAE spread": table["MAE"].std(),
+               "R2": table["R2"].mean(), "R2 spread": table["R2"].std(), "Spearman": table["Spearman"].mean(),
+               "train MAE": table["train MAE"].mean()}
+        extra = [c for c in table.columns if c not in ("fold", "MAE", "R2", "Spearman", "train MAE")]
+        row["setting chosen per fold"] = "; ".join(f"{c}: {', '.join(str(v) for v in table[c])}" for c in extra)
+        rows.append(row)
+    return pd.DataFrame(rows).set_index("model")
