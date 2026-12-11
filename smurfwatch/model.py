@@ -21,6 +21,7 @@ from sklearn.linear_model import Lasso, LinearRegression, Ridge
 from sklearn.metrics import mean_absolute_error, r2_score, roc_auc_score
 from sklearn.model_selection import GridSearchCV, GroupKFold, KFold
 from sklearn.pipeline import Pipeline
+from sklearn.tree import DecisionTreeRegressor
 
 from . import eda
 
@@ -49,7 +50,8 @@ GROUPS = {"farming and early economy": list(FARM), "vision": list(VISION), "comb
 
 # Settings searched on inner folds of the training data (rule L6).
 GRIDS = {"ridge": {"alpha": [0.1, 1, 10, 100, 1000, 10000]},
-         "lasso": {"alpha": [0.0003, 0.001, 0.003, 0.01, 0.03]}}
+         "lasso": {"alpha": [0.0003, 0.001, 0.003, 0.01, 0.03]},
+         "tree": {"max_depth": [2, 4, 6, 8, 10]}}
 
 # The rungs of the model ladder: label -> (kind, settings grid, feature columns or None for all).
 LADDER = {
@@ -58,6 +60,7 @@ LADDER = {
     "Ridge, one slope for all roles": ("ridge_shared", GRIDS["ridge"], None),
     "Ridge, one slope per role": ("ridge", GRIDS["ridge"], None),
     "Lasso, one slope per role": ("lasso", GRIDS["lasso"], None),
+    "Decision tree": ("tree", GRIDS["tree"], None),
 }
 
 
@@ -178,7 +181,7 @@ class RoleDesign(BaseEstimator, TransformerMixin):
 
 
 def make_model(kind, features=None, **settings):
-    """A pipeline for one rung of the ladder. `kind` is one of: mean, one_stat, ridge_shared, ridge, lasso."""
+    """A pipeline for one rung of the ladder. `kind` is one of: mean, one_stat, ridge_shared, ridge, lasso, tree."""
     features = list(features or FEATURES)
     spec = {
         "mean": ("raw", lambda: DummyRegressor(strategy="mean")),
@@ -186,6 +189,7 @@ def make_model(kind, features=None, **settings):
         "ridge_shared": ("shared", lambda: Ridge(alpha=settings.get("alpha", 100.0))),
         "ridge": ("per_role", lambda: Ridge(alpha=settings.get("alpha", 100.0))),
         "lasso": ("per_role", lambda: Lasso(alpha=settings.get("alpha", 0.003), max_iter=5000)),
+        "tree": ("raw", lambda: DecisionTreeRegressor(max_depth=settings.get("max_depth", 6), random_state=0)),
     }[kind]
     if kind == "one_stat":
         features = ["cs_pm"]
