@@ -21,6 +21,7 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.linear_model import Lasso, LinearRegression, Ridge
 from sklearn.metrics import mean_absolute_error, r2_score, roc_auc_score
 from sklearn.model_selection import GridSearchCV, GroupKFold, KFold
+from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.tree import DecisionTreeRegressor
 
@@ -53,7 +54,8 @@ GROUPS = {"farming and early economy": list(FARM), "vision": list(VISION), "comb
 GRIDS = {"ridge": {"alpha": [0.1, 1, 10, 100, 1000, 10000]},
          "lasso": {"alpha": [0.0003, 0.001, 0.003, 0.01, 0.03]},
          "tree": {"max_depth": [2, 4, 6, 8, 10]},
-         "boosting": {"max_depth": [2, 3, 4, 6], "learning_rate": [0.03, 0.1]}}
+         "boosting": {"max_depth": [2, 3, 4, 6], "learning_rate": [0.03, 0.1]},
+         "network": {"hidden_layer_sizes": [(32,), (64, 32)], "alpha": [1e-4, 1e-2]}}
 
 # The rungs of the model ladder: label -> (kind, settings grid, feature columns or None for all).
 LADDER = {
@@ -64,6 +66,7 @@ LADDER = {
     "Lasso, one slope per role": ("lasso", GRIDS["lasso"], None),
     "Decision tree": ("tree", GRIDS["tree"], None),
     "Gradient boosting": ("boosting", GRIDS["boosting"], None),
+    "Neural network": ("network", GRIDS["network"], None),
 }
 
 
@@ -184,7 +187,8 @@ class RoleDesign(BaseEstimator, TransformerMixin):
 
 
 def make_model(kind, features=None, **settings):
-    """A pipeline for one rung of the ladder. `kind` is one of: mean, one_stat, ridge_shared, ridge, lasso, tree, boosting."""
+    """A pipeline for one rung of the ladder. `kind` is one of: mean, one_stat, ridge_shared,
+    ridge, lasso, tree, boosting, network."""
     features = list(features or FEATURES)
     spec = {
         "mean": ("raw", lambda: DummyRegressor(strategy="mean")),
@@ -196,6 +200,9 @@ def make_model(kind, features=None, **settings):
         "boosting": ("raw", lambda: HistGradientBoostingRegressor(
             max_depth=settings.get("max_depth", 4), learning_rate=settings.get("learning_rate", 0.1),
             max_iter=settings.get("max_iter", 200), early_stopping=False, random_state=0)),
+        "network": ("shared", lambda: MLPRegressor(
+            hidden_layer_sizes=settings.get("hidden_layer_sizes", (64, 32)), alpha=settings.get("alpha", 1e-3),
+            early_stopping=True, max_iter=300, random_state=0)),
     }[kind]
     if kind == "one_stat":
         features = ["cs_pm"]
