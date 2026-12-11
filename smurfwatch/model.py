@@ -544,3 +544,50 @@ def dominant_games(df, q=0.75):
         te = df[fold == k].join(cuts, on=["level", "role"], rsuffix="_cut")
         out[fold == k] = ((te["lane_lead_14"] >= te["lane_lead_14_cut"]) & (te["team_gold_share"] >= te["team_gold_share_cut"])).to_numpy()
     return out
+
+
+# ---- plot helpers -----------------------------------------------------------------
+def grid_heatmap(ax, table, fmt="{:.2f}", vmin=0.0, vmax=1.0, xlabel="", ylabel=""):
+    """Annotated one-hue heatmap of a small table (rows down, columns across)."""
+    values = table.to_numpy(dtype=float)
+    ax.imshow(values, cmap=SEQUENTIAL, vmin=vmin, vmax=vmax, aspect="auto")
+    ax.set_xticks(range(table.shape[1])); ax.set_yticks(range(table.shape[0]))
+    ax.set_xticklabels(table.columns); ax.set_yticklabels(table.index)
+    ax.set_xlabel(xlabel); ax.set_ylabel(ylabel)
+    ax.grid(False)
+    for i in range(values.shape[0]):
+        for j in range(values.shape[1]):
+            if np.isfinite(values[i, j]):
+                dark = (values[i, j] - vmin) / (vmax - vmin) > 0.55
+                ax.text(j, i, fmt.format(values[i, j]), ha="center", va="center", fontsize=9,
+                        color="#ffffff" if dark else eda.INK)
+    for side in ("left", "bottom"):
+        ax.spines[side].set_visible(False)
+
+
+def titles(ax, title, subtitle=None):
+    """Bold title with an optional caveat line under it, both aligned to the left of the axes."""
+    ax.set_title(title, pad=20 if subtitle else 8)
+    if subtitle:
+        ax.text(0, 1.015, subtitle, transform=ax.transAxes, ha="left", va="bottom", fontsize=8, color=eda.INK2)
+
+
+def dot_interval(ax, labels, values, lo=None, hi=None, color=None, xlabel=None, title=None, fmt="{:.2f}"):
+    """Horizontal dot plot with optional interval whiskers and a value label, first label on top.
+    The title is aligned with the left edge of the figure, because the row labels are long."""
+    y, values = np.arange(len(labels))[::-1], np.asarray(values, dtype=float)
+    color = color or eda.SERIES[0]
+    if lo is not None:
+        ax.hlines(y, lo, hi, color=color, linewidth=1.4)
+    ax.plot(values, y, "o", color=color, markersize=8, markeredgecolor=eda.SURFACE)
+    right = values if hi is None else np.asarray(hi, dtype=float)
+    for yy, v, r in zip(y, values, right):
+        ax.annotate(fmt.format(v), (r, yy), xytext=(8, 0), textcoords="offset points", va="center", fontsize=9)
+    ax.set_yticks(y); ax.set_yticklabels(labels)
+    ax.set_ylim(-0.6, len(labels) - 0.4)
+    ax.grid(True, axis="x"); ax.grid(False, axis="y")
+    ax.margins(x=0.12)
+    if xlabel:
+        ax.set_xlabel(xlabel)
+    if title:
+        ax.figure.suptitle(title, x=0.01, ha="left", fontsize=11, fontweight="bold", color=eda.INK)
