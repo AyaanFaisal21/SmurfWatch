@@ -256,3 +256,53 @@ def ladder_table(results):
         row["setting chosen per fold"] = "; ".join(f"{c}: {', '.join(str(v) for v in table[c])}" for c in extra)
         rows.append(row)
     return pd.DataFrame(rows).set_index("model")
+
+
+def complexity_curve(kind, param, values, df, features=None):
+    """Training and validation error for each value of one setting, on the outer folds."""
+    features = list(features or FEATURES)
+    X, y, fold = df[features + ["role"]], df["level"].to_numpy(dtype=float), df["fold"].to_numpy()
+    rows = []
+    for v in values:
+        for k in np.unique(fold):
+            tr, te = fold != k, fold == k
+            model = make_model(kind, features, **{param: v}).fit(X[tr], y[tr])
+            rows.append({param: "no limit" if v is None else v, "fold": k,
+                         "training": mean_absolute_error(y[tr], model.predict(X[tr])),
+                         "validation": mean_absolute_error(y[te], model.predict(X[te]))})
+    return pd.DataFrame(rows).groupby(param, sort=False)[["training", "validation"]].agg(["mean", "std"])
+
+
+def staged_curve(df, max_iter=400, step=10, **settings):
+    """Training and validation error of gradient boosting after each `step` trees."""
+    X, y, fold = df[list(FEATURES) + ["role"]], df["level"].to_numpy(dtype=float), df["fold"].to_numpy()
+    trees, rows = np.arange(step, max_iter + 1, step), []
+    for k in np.unique(fold):
+        tr, te = fold != k, fold == k
+        model = make_model("boosting", max_iter=max_iter, **settings).fit(X[tr], y[tr])
+        Xtr, Xte = model["design"].transform(X[tr]), model["design"].transform(X[te])
+        for name, data, target in (("training", Xtr, y[tr]), ("validation", Xte, y[te])):
+            stages = list(model["model"].staged_predict(data))
+            rows += [{"trees": t, "fold": k, "set": name, "MAE": mean_absolute_error(target, stages[t - 1])} for t in trees]
+    out = pd.DataFrame(rows).pivot_table(index="trees", columns="set", values="MAE", aggfunc=["mean", "std"])
+    return out.swaplevel(axis=1).sort_index(axis=1)
+
+
+def learning_curve(kinds, df, fractions=(0.1, 0.2, 0.4, 0.7, 1.0), settings=None, seed=SEED):
+    """Validation error against the number of sampled players in the training data."""
+    X, y, fold = df[list(FEATURES) + ["role"]], df["level"].to_numpy(dtype=float), df["fold"].to_numpy()
+    anchors = df.drop_duplicates("anchor").set_index("anchor")[["level", "fold"]]
+    rng, rows = np.random.default_rng(seed), []
+    for k in np.unique(fold):
+        pool, te = anchors[anchors["fold"] != k], fold == k
+        for frac in fractions:
+            keep = [a for _, grp in pool.groupby("level")
+                    for a in rng.choice(grp.index.to_numpy(), max(1, int(round(frac * len(grp)))), replace=False)]
+            tr = df["anchor"].isin(keep).to_numpy()
+            for kind in kinds:
+                model = make_model(kind, **(settings or {}).get(kind, {})).fit(X[tr], y[tr])
+                rows.append({"model": kind, "fraction": frac, "players": len(keep), "rows": int(tr.sum()), "fold": k,
+                             "MAE": mean_absolute_error(y[te], model.predict(X[te]))})
+    out = pd.DataFrame(rows)
+    return out.groupby(["model", "fraction"]).agg(players=("players", "mean"), rows=("rows", "mean"),
+                                                  MAE=("MAE", "mean"), spread=("MAE", "std")).reset_index()
