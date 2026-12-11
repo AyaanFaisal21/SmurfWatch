@@ -1,0 +1,102 @@
+"""Model helpers for the skill model and the smurf score.
+
+The skill model predicts the level of a lobby (Iron = 0 to Master+ = 7) from one
+player's own statistics in one game. The smurf score compares that prediction with
+the prediction for the other players of the same game.
+
+Everything that learns from data is fitted on training folds only: the role medians
+that fill gaps, the role means and spreads that standardize, the model weights, the
+native expectation behind the score, and the decision thresholds. The rules are L1
+to L9 in docs/methodology.md.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+from matplotlib.colors import LinearSegmentedColormap
+from scipy import stats
+from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.metrics import mean_absolute_error, r2_score, roc_auc_score
+from sklearn.model_selection import GridSearchCV, GroupKFold, KFold
+
+from . import eda
+
+SEED = 439
+N_JOBS = -1          # parallel jobs of the tuning search; set to 1 where parallel processes are not allowed
+ROLES = eda.ROLE_ORDER
+LEVELS = ["Iron", "Bronze", "Silver", "Gold", "Plat", "Emerald", "Diamond", "Master+"]
+LEVEL_COLORS = [eda.TIER_COLORS[t] for t in eda.TIER_ORDER[:7]] + [eda.TIER_COLORS["CHALLENGER"]]
+GAP_COLORS = {1: "#84b9f3", 2: "#519ced", 3: "#257de0", 4: "#1757ac", 5: "#0e3d7e"}   # ordinal; lines are also labeled
+SEQUENTIAL = LinearSegmentedColormap.from_list("white_blue", ["#f4f8fe", "#84b9f3", "#257de0", "#0e3d7e"])
+MIN_GAME_S = 15 * 60
+
+# The player's own statistics (rule L1). Rates per minute or values at a fixed minute, so
+# that the length of the game is not a feature. Three groups for the ablation by feature group.
+FARM = {"gold_10": "Gold at minute 10", "cs_10": "CS at minute 10", "xp_10": "XP at minute 10",
+        "cs_pm": "CS per minute", "downtime_cs_pm": "Downtime CS per minute",
+        "downtime_gold_pm": "Downtime gold per minute"}
+VISION = {"vision_pm": "Vision score per minute", "control_wards_pm": "Control wards per minute",
+          "ward_takedowns_pm": "Ward takedowns per minute"}
+COMBAT = {"kp": "Kill participation", "dmg_share": "Share of team damage", "dmg_pm": "Damage per minute",
+          "deaths_pm": "Deaths per minute", "gold_pm": "Gold per minute", "solo_kills_pm": "Solo kills per minute",
+          "obj_presence": "Own objectives attended", "enemy_obj_presence": "Enemy objectives contested",
+          "plates": "Turret plates taken"}
+FEATURES = {**FARM, **VISION, **COMBAT}
+GROUPS = {"farming and early economy": list(FARM), "vision": list(VISION), "combat and team play": list(COMBAT)}
+
+
+# ---- data ---------------------------------------------------------------------
+def model_frame(tables=None, proc="data/processed"):
+    """One row per player per game of 15 minutes or more.
+
+    Columns: keys, the lobby level (0 to 7, the three apex tiers merged), the sampled
+    player who brought the match in (the group key for the folds), the features, and the
+    two inputs of the dominance rule. Inactive rows are dropped; the match stays.
+    """
+    t = tables if tables is not None else eda.load_tables(proc)
+    c, _ = eda.clean(t)
+    x = eda.add_context(c["participants"], c["games"], c["matches"], c["snapshots"])
+    x = x.merge(eda.snapshot_at(c["snapshots"], 20, ["team_gold_share"]),
+                left_on=["match_id", "participant_id"], right_index=True, how="left")
+    inactive = (x["cs_15"] <= 10) & (x["damage_to_champions_15"] < 500)
+    x = x[(x["duration_s"] >= MIN_GAME_S) & ~inactive & x["tier_idx"].notna()].reset_index(drop=True)
+    minutes = x["duration_s"] / 60
+    anchor_of = c["games"].groupby("match_id")["player"].first()
+    f = pd.DataFrame({
+        "match_id": x["match_id"], "player": x["player"], "team_id": x["team_id"],
+        "role": pd.Categorical(x["team_position"].astype(str), ROLES), "champion": x["champion"], "win": x["win"],
+        "summoner_level": x["summoner_level"], "lobby_tier": x["lobby_tier"],
+        "level": np.minimum(x["tier_idx"], len(LEVELS) - 1).astype(int),
+        "anchor": x["match_id"].map(anchor_of), "days_before_latest": x["days_before_latest"], "minutes": minutes,
+        # farming and early economy
+        "gold_10": x["total_gold_10"], "cs_10": x["cs_10"], "xp_10": x["xp_10"], "cs_pm": x["cs_per_min"],
+        "downtime_cs_pm": x["downtime_cs_per_min"], "downtime_gold_pm": x["downtime_gold_per_min"],
+        # vision
+        "vision_pm": x["vision_score"] / minutes, "control_wards_pm": x["control_wards_placed"] / minutes,
+        "ward_takedowns_pm": x["wards_killed"] / minutes,
+        # combat and team play
+        "kp": x["ch_killParticipation"], "dmg_share": x["ch_teamDamagePercentage"],
+        "dmg_pm": x["damage_to_champions"] / minutes, "deaths_pm": x["deaths"] / minutes, "gold_pm": x["gold_per_min"],
+        "solo_kills_pm": x["ch_soloKills"] / minutes, "obj_presence": x["objective_presence_share"],
+        "enemy_obj_presence": x["enemy_objective_presence_share"], "plates": x["ch_turretPlatesTaken"],
+        # inputs of the dominance rule; lane-relative, so never model features (rule L2)
+        "lane_lead_14": x["gold_diff_lane_14"],
+        "team_gold_share": x["team_gold_share_20"].fillna(x["team_gold_share_15"]),
+    })
+    f["own_game"] = f["player"] == f["anchor"]
+    return f
+
+
+def make_folds(df, n_splits=5, seed=SEED):
+    """Fold number per row. Every match of one sampled player is in the same fold (rule L3).
+
+    The sampled players of each level are shuffled and dealt to the folds in turn, so each
+    fold holds the same number of players from every level, give or take one.
+    """
+    level_of = df.groupby("anchor")["level"].agg(lambda s: s.mode().iloc[0])
+    rng, fold_of, dealt = np.random.default_rng(seed), {}, 0
+    for _, grp in level_of.groupby(level_of):
+        for a in rng.permutation(grp.index.to_numpy()):
+            fold_of[a] = dealt % n_splits
+            dealt += 1
+    return df["anchor"].map(fold_of).to_numpy()
