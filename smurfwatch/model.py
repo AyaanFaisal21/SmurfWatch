@@ -513,3 +513,22 @@ def detector(df, pred, gaps=range(1, 6), seed=SEED):
     mean = np.array([planted[k]["score"].mean() for k in planted])
     return {"score": score, "ref": ref, "fitted": fitted, "own": own, "planted": planted, "sd_game": sd_game,
             "sd_persistent": sd_persistent, "signal_per_level": float((g * mean).sum() / (g ** 2).sum())}
+
+
+def predicted_recall(gap, n, fpr, slope, sd_game, sd_persistent):
+    """Recall at a false positive rate from the two-number model."""
+    sd = np.sqrt(sd_persistent ** 2 + sd_game ** 2 / np.asarray(n, dtype=float))
+    return 1 - stats.norm.cdf(stats.norm.ppf(1 - fpr) - slope * np.asarray(gap, dtype=float) / sd)
+
+
+def precision_at(recall, fpr, base_rate):
+    """Share of flags that are right when `base_rate` of all accounts are true positives."""
+    hits, false_alarms = base_rate * recall, (1 - base_rate) * fpr
+    return hits / (hits + false_alarms)
+
+
+def confusion_counts(recall, fpr, base_rate, population=10_000):
+    """The four cells of a confusion matrix for a population with a given share of smurfs."""
+    smurfs, honest = population * base_rate, population * (1 - base_rate)
+    return pd.DataFrame({"flagged": [smurfs * recall, honest * fpr], "not flagged": [smurfs * (1 - recall), honest * (1 - fpr)]},
+                        index=["smurf", "honest"]).round(0).astype(int)
